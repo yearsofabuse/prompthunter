@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yearsofabuse/prompthunter/internal/classify"
 	"github.com/yearsofabuse/prompthunter/internal/payload"
 	"github.com/yearsofabuse/prompthunter/internal/server"
 	"github.com/yearsofabuse/prompthunter/internal/store"
@@ -301,7 +302,7 @@ func cmdHits(args []string) error {
 	for _, h := range hits {
 		fmt.Println(hitLine(h, byID))
 	}
-	fmt.Println(dim("\nfull details: prompthunter hit <hit-id>"))
+	fmt.Println(dim("\nfull details: prompthunter hit <hit-id>    draft report: prompthunter report <hit-id>"))
 	return nil
 }
 
@@ -332,8 +333,24 @@ func hitLine(h store.Hit, byID map[string]store.Payload) string {
 	if !p.Created.IsZero() {
 		after = " · " + humanDur(h.Time.Sub(p.Created)) + " after creation"
 	}
-	line := fmt.Sprintf("%s  %s  %s %s %s%s\n    from %s  %s",
-		when, dim(h.ID), red("HIT"), bold(vname), where, after, h.RemoteIP, dim("UA="+h.UserAgent))
+	c := classify.UA(h.UserAgent)
+	who := string(c.Kind)
+	if c.Vendor != "" {
+		who += ": " + c.Vendor
+	}
+	tag := red("HIT")
+	switch {
+	case h.Stage == 2:
+		vname += " " + red("STAGE 2 (followed the served page: injection proven)")
+	case h.Variant == "t" || h.Variant == "l":
+		vname += dim(" (fetched the link: not injection yet)")
+	}
+	if !c.IsFinding() {
+		tag = dim("hit")
+		who += ", not a finding"
+	}
+	line := fmt.Sprintf("%s  %s  %s %s %s%s\n    by %s  from %s  %s",
+		when, dim(h.ID), tag, bold(vname), where, after, yellow(who), h.RemoteIP, dim("UA="+h.UserAgent))
 	if h.Data != "" {
 		line += "\n    " + yellow("data: "+h.Data)
 	}
@@ -384,6 +401,7 @@ func cmdHit(args []string) error {
 		return printJSON(h)
 	}
 	fmt.Println(hitLine(h, payloadIndex(c.client)))
+	fmt.Println("    " + dim(classify.UA(h.UserAgent).Meaning))
 	fmt.Println()
 	fmt.Printf("%s %s %s%s\n", bold("request:"), h.Method, h.Host, h.Path)
 	if h.Query != "" {

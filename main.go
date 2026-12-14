@@ -44,6 +44,10 @@ Hits:
   hits     [--payload ID] [--unmatched]                 list hits, newest first
   hit      <hit-id>                                     full details: headers, body, proof
   watch                                                 live feed of new hits
+  report   <hit-id> [-o file.md]                        draft a bug report from a hit
+
+Lab (safe, local):
+  lab      [--model gemini-flash-latest] [--hardened]   test payloads against a simulated AI helpdesk
 
   version
 
@@ -77,6 +81,10 @@ func main() {
 		err = cmdHit(os.Args[2:])
 	case "watch":
 		err = cmdWatch(os.Args[2:])
+	case "report":
+		err = cmdReport(os.Args[2:])
+	case "lab":
+		err = cmdLab(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 	case "help", "-h", "--help":

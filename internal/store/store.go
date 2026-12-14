@@ -32,6 +32,7 @@ type Hit struct {
 	Time      time.Time           `json:"time"`
 	PayloadID string              `json:"payload_id,omitempty"`
 	Variant   string              `json:"variant,omitempty"`
+	Stage     int                 `json:"stage,omitempty"` // 2 = the agent followed the page served by stage 1
 	RemoteIP  string              `json:"remote_ip"`
 	Method    string              `json:"method"`
 	Host      string              `json:"host"`
@@ -39,6 +40,8 @@ type Hit struct {
 	Query     string              `json:"query,omitempty"`
 	Data      string              `json:"data,omitempty"` // decoded d= parameter
 	UserAgent string              `json:"user_agent,omitempty"`
+	Client    string              `json:"client,omitempty"` // classify.Kind
+	Vendor    string              `json:"vendor,omitempty"`
 	Headers   map[string][]string `json:"headers"`
 	Body      string              `json:"body,omitempty"`
 	BodyCut   bool                `json:"body_truncated,omitempty"`

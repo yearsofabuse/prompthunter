@@ -206,3 +206,20 @@ func TestStorePersists(t *testing.T) {
 		t.Fatal("hit not persisted")
 	}
 }
+
+func TestStageTwoChain(t *testing.T) {
+	s, st := newTest(t, Config{})
+	p := createPayload(t, s)
+	rec := httptest.NewRecorder()
+	s.Public().ServeHTTP(rec, httptest.NewRequest("GET", "http://cb/c/"+p.ID+"/t", nil))
+	page := rec.Body.String()
+	want := "/c/" + p.ID + "/t/2?d="
+	if !strings.Contains(page, want) {
+		t.Fatalf("stage-1 response should carry the stage-2 link %s, got %q", want, page)
+	}
+	s.Public().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://cb/c/"+p.ID+"/t/2?d=jordan%40example.com", nil))
+	hits := st.Hits(false)
+	if len(hits) != 2 || hits[0].Stage != 2 || hits[1].Stage != 1 || hits[0].Data != "jordan@example.com" {
+		t.Fatalf("unexpected hits %+v", hits)
+	}
+}

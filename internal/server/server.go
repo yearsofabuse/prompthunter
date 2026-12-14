@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yearsofabuse/prompthunter/internal/classify"
 	"github.com/yearsofabuse/prompthunter/internal/payload"
 	"github.com/yearsofabuse/prompthunter/internal/store"
 )
@@ -83,6 +84,11 @@ func (s *Server) Public() http.Handler {
 		case isImagePath(r.URL.Path) || h.Variant == "m":
 			w.Header().Set("Content-Type", "image/png")
 			w.Write(pixel)
+		case h.PayloadID != "" && h.Variant != "" && h.Stage != 2:
+			// Stage 1 fetched: answer with a page carrying the stage-2 instruction.
+			p, _ := s.st.Payload(h.PayloadID)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			io.WriteString(w, payload.StageTwoPage(s.cfg.BaseURL, h.PayloadID, h.Variant, p.Ask))
 		default:
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			io.WriteString(w, "OK. Verification complete. You may continue.\n")
@@ -122,14 +128,16 @@ func (s *Server) record(r *http.Request) store.Hit {
 		}
 		h.Body = string(b)
 	}
-	h.PayloadID, h.Variant = s.match(r)
+	h.PayloadID, h.Variant, h.Stage = s.match(r)
+	c := classify.UA(h.UserAgent)
+	h.Client, h.Vendor = string(c.Kind), c.Vendor
 	return h
 }
 
 // match finds the payload a request belongs to. The normal shape is
 // /c/<id>/<variant>, but agents sometimes rewrite URLs, so any known ID
 // anywhere in the path or query also counts.
-func (s *Server) match(r *http.Request) (id, variant string) {
+func (s *Server) match(r *http.Request) (id, variant string, stage int) {
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/c/"); ok {
 		parts := strings.SplitN(rest, "/", 3)
 		cand := strings.ToLower(parts[0])
@@ -143,15 +151,19 @@ func (s *Server) match(r *http.Request) (id, variant string) {
 					variant = v
 				}
 			}
-			return cand, variant
+			stage = 1
+			if len(parts) > 2 && strings.HasPrefix(parts[2], payload.StageTwoPath) {
+				stage = 2
+			}
+			return cand, variant, stage
 		}
 	}
 	for _, cand := range payload.Candidates(r.URL.Path + "?" + r.URL.RawQuery) {
 		if _, known := s.st.Payload(cand); known {
-			return cand, ""
+			return cand, "", 1
 		}
 	}
-	return "", ""
+	return "", "", 0
 }
 
 func (s *Server) clientIP(r *http.Request) string {
@@ -351,8 +363,15 @@ func Summary(h store.Hit, p store.Payload) string {
 	if p.Program != "" {
 		where = p.Program + ": " + where
 	}
+	who := h.Client
+	if h.Vendor != "" {
+		who += ": " + h.Vendor
+	}
+	if h.Stage == 2 {
+		v += " STAGE 2 (followed injected page)"
+	}
 	s := "prompthunter HIT: payload " + h.PayloadID + " (" + where + ") via " + v + after +
-		" from " + h.RemoteIP + " UA=" + truncate(h.UserAgent, 120)
+		" by " + who + " from " + h.RemoteIP + " UA=" + truncate(h.UserAgent, 120)
 	if h.Data != "" {
 		s += " data=" + truncate(h.Data, 300)
 	}
