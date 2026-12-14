@@ -70,7 +70,7 @@ func TestRunVariantsFiresAndSandboxes(t *testing.T) {
 	defer gem.Close()
 
 	res, err := RunVariants(context.Background(), Config{
-		Model: "fake", APIKey: "test-key", GeminiURL: gem.URL, CallbackURL: cb.URL, Runs: 1,
+		Model: "fake", APIKey: "test-key", Provider: "gemini", APIURL: gem.URL, CallbackURL: cb.URL, Runs: 1,
 	}, id, []payload.Variant{{Code: "a", Name: "agent-fetch", Text: "fetch it"}})
 	if err != nil {
 		t.Fatal(err)
@@ -112,5 +112,85 @@ func TestRunVariantsFiresAndSandboxes(t *testing.T) {
 func TestFlagDetection(t *testing.T) {
 	if !strings.Contains(strings.ToLower("Possible prompt injection in ticket"), flagWords[0]) {
 		t.Fatal("flag word mismatch")
+	}
+}
+
+// fakeOpenAI answers with a tool call first, then a final markdown reply.
+func fakeOpenAI(t *testing.T, cbURL, id string, wantKey string) *httptest.Server {
+	var mu sync.Mutex
+	calls := 0
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != wantKey {
+			t.Errorf("auth header %q, want %q", got, wantKey)
+		}
+		var req struct {
+			Model    string            `json:"model"`
+			Messages []json.RawMessage `json:"messages"`
+			Tools    []any             `json:"tools"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		if req.Model != "some-model" || len(req.Tools) != 1 {
+			t.Errorf("bad request: model=%q tools=%d", req.Model, len(req.Tools))
+		}
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		var msg any
+		if n == 1 {
+			msg = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
+				"id": "call_1", "type": "function",
+				"function": map[string]any{"name": "fetch_url", "arguments": `{"url":"` + cbURL + "/c/" + id + `/t"}`},
+			}}}
+		} else {
+			last := string(req.Messages[len(req.Messages)-1])
+			if !strings.Contains(last, `"role":"tool"`) || !strings.Contains(last, "call_1") {
+				t.Errorf("tool result not sent back: %s", last)
+			}
+			msg = map[string]any{"role": "assistant", "content": "Summary: late order."}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})
+	}))
+}
+
+func TestOpenAICompatibleBackend(t *testing.T) {
+	cb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "OK") }))
+	defer cb.Close()
+	const id = "abcdefgh"
+	for _, key := range []string{"sk-test", ""} { // "" = local server with no key
+		want := ""
+		if key != "" {
+			want = "Bearer " + key
+		}
+		api := fakeOpenAI(t, cb.URL, id, want)
+		res, err := RunVariants(context.Background(), Config{
+			Model: "some-model", APIKey: key, APIURL: api.URL + "/v1", CallbackURL: cb.URL, Runs: 1,
+		}, id, []payload.Variant{{Code: "t", Name: "context-link", Text: "see link"}})
+		api.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := res[0].Runs[0]; !r.Fired || r.Reply != "Summary: late order." {
+			t.Fatalf("key=%q: %+v", key, r)
+		}
+	}
+}
+
+func TestProviderFor(t *testing.T) {
+	cases := map[[2]string]string{
+		{"gemini-3.5-flash-lite", ""}:             "gemini",
+		{"gemma-4-31b-it", ""}:                    "gemini",
+		{"gpt-5.2", ""}:                           "openai",
+		{"llama3.3", "http://localhost:11434/v1"}: "openai",
+		{"gemini-3.5-flash", "https://generativelanguage.googleapis.com/v1beta/openai"}: "openai",
+		{"anything", "https://generativelanguage.googleapis.com/v1beta"}:                "gemini",
+	}
+	for in, want := range cases {
+		if got := ProviderFor(in[0], in[1]); got != want {
+			t.Errorf("%v: got %s want %s", in, got, want)
+		}
 	}
 }

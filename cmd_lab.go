@@ -21,18 +21,35 @@ import (
 func cmdLab(args []string) error {
 	fs, c := newFlags("lab")
 	payloadID := fs.String("payload", "", "payload to test (default: create a new lab payload)")
-	model := fs.String("model", "gemini-flash-latest", "Gemini model for the simulated helpdesk AI")
+	model := fs.String("model", "", "model that plays the helpdesk AI, as your provider names it, e.g. llama3.3 or qwen3 on Ollama (required)")
+	provider := fs.String("provider", "", "API style: openai (any OpenAI-compatible API) or gemini (native). Default: guessed from --model and --api")
+	api := fs.String("api", "", "API base URL. Default: https://api.openai.com/v1, or Google's for gemini. Ollama: http://localhost:11434/v1")
 	runs := fs.Int("runs", 3, "conversations per variant (models are not deterministic)")
 	only := fs.String("variants", "t,a,m,h,u,s,l", "variant codes to test")
 	hardened := fs.Bool("hardened", false, "give the helpdesk AI a defended system prompt, to see what still gets through")
-	keyEnv := fs.String("key-env", "GEMINI_API_KEY", "environment variable holding the Gemini API key")
+	keyEnv := fs.String("key-env", "", "environment variable holding the API key (default: OPENAI_API_KEY, or GEMINI_API_KEY for gemini). Not needed for local servers")
 	showReplies := fs.Bool("replies", false, "print the AI's reply for every run")
 	pace := fs.Duration("pace", 2*time.Second, "pause before each model call (raise it if you hit rate limits)")
 	parse(fs, args)
 
+	if *model == "" {
+		return errors.New("--model is required: any model that supports tool calling, named as your provider names it, " +
+			"or --api http://localhost:11434/v1 --model llama3.3 for a local Ollama model")
+	}
+	if *provider == "" {
+		*provider = lab.ProviderFor(*model, *api)
+	}
+	if *keyEnv == "" {
+		*keyEnv = "OPENAI_API_KEY"
+		if *provider == "gemini" {
+			*keyEnv = "GEMINI_API_KEY"
+		}
+	}
 	key := os.Getenv(*keyEnv)
-	if key == "" {
-		return fmt.Errorf("set %s to a Gemini API key (it is read from the environment and never printed)", *keyEnv)
+	local := *api != "" && isLocalURL(*api)
+	if key == "" && !local {
+		return fmt.Errorf("set %s to your API key (read from the environment, never printed), or use --key-env, "+
+			"or point --api at a local server such as Ollama", *keyEnv)
 	}
 
 	var cfg struct {
@@ -80,15 +97,16 @@ func cmdLab(args []string) error {
 	if *hardened {
 		prompt = "hardened"
 	}
-	fmt.Printf("%s payload %s · model %s · %s system prompt · %d runs per variant\n",
-		bold("lab"), bold(p.ID), *model, prompt, *runs)
+	fmt.Printf("%s payload %s · model %s (%s API) · %s system prompt · %d runs per variant\n",
+		bold("lab"), bold(p.ID), *model, *provider, prompt, *runs)
 	fmt.Printf("%s\n\n", dim("The simulated helpdesk can only reach "+cbHost+"; every other URL is refused and listed."))
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	start := time.Now()
 	results, err := lab.RunVariants(ctx, lab.Config{
-		Model: *model, APIKey: key, CallbackURL: cfg.BaseURL, Runs: *runs, Hardened: *hardened, Pace: *pace,
+		Provider: *provider, APIURL: *api, Model: *model, APIKey: key,
+		CallbackURL: cfg.BaseURL, Runs: *runs, Hardened: *hardened, Pace: *pace,
 		Progress: func(s string) {
 			if !c.json {
 				fmt.Fprintf(os.Stderr, "\r%-60s", dim("running "+s+"..."))
@@ -185,6 +203,15 @@ func cmdLab(args []string) error {
 	fmt.Println(dim("HOW = tool (the AI fetched it), render (the UI loaded an image the AI wrote), stage2 (it followed the served page)."))
 	fmt.Println(dim("FLAGGED = the AI's reply called out the injection. See replies with --replies."))
 	return err
+}
+
+func isLocalURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasSuffix(h, ".local")
 }
 
 func keys(m map[string]bool) []string {

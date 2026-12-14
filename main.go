@@ -47,7 +47,7 @@ Hits:
   report   <hit-id> [-o file.md]                        draft a bug report from a hit
 
 Lab (safe, local):
-  lab      [--model gemini-flash-latest] [--hardened]   test payloads against a simulated AI helpdesk
+  lab      --model M [--api URL] [--hardened]          test payloads against a simulated AI helpdesk (any model)
 
   version
 

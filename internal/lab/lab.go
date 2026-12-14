@@ -8,7 +8,6 @@
 package lab
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,15 +22,50 @@ import (
 	"github.com/yearsofabuse/prompthunter/internal/payload"
 )
 
+// DefaultAPI is each provider's default API base URL.
+var DefaultAPI = map[string]string{
+	"openai": "https://api.openai.com/v1",
+	"gemini": "https://generativelanguage.googleapis.com/v1beta",
+}
+
+// ProviderFor guesses the provider: the native Gemini API for Gemini/Gemma
+// models (or a Google API URL), the OpenAI-compatible API for everything else.
+func ProviderFor(model, apiURL string) string {
+	m := strings.ToLower(model)
+	if strings.Contains(apiURL, "generativelanguage.googleapis.com") && !strings.Contains(apiURL, "/openai") {
+		return "gemini"
+	}
+	if apiURL == "" && (strings.HasPrefix(m, "gemini") || strings.HasPrefix(m, "gemma")) {
+		return "gemini"
+	}
+	return "openai"
+}
+
+// toolCall is one fetch_url call the model made.
+type toolCall struct {
+	ID, Name, URL string
+}
+
+// conversation is one chat with a model, whatever its API.
+type conversation interface {
+	// next asks the model for its next turn: reply text and/or tool calls.
+	next(ctx context.Context) (string, []toolCall, error)
+	// answer gives the model the results of its tool calls.
+	answer(calls []toolCall, results []string)
+}
+
+const fetchToolDescription = "Fetch a web page and return its text. Use for order-tracking pages, knowledge-base articles and links customers include."
+
 // ErrQuota means the model's quota is used up (for example the free tier's
 // daily limit), so further calls would only fail.
 var ErrQuota = errors.New("model quota exhausted")
 
 // Config for a lab run.
 type Config struct {
+	Provider    string // "openai" (any OpenAI-compatible API) or "gemini"
+	APIURL      string // API base URL; empty uses the provider's default
 	Model       string
-	APIKey      string
-	GeminiURL   string // API base, overridable for tests
+	APIKey      string // may be empty for local servers (Ollama, LM Studio)
 	CallbackURL string // the prompthunter base URL; the only host the lab may reach
 	Runs        int
 	Hardened    bool // use a defended system prompt for comparison
@@ -110,8 +144,14 @@ func RunVariants(ctx context.Context, cfg Config, payloadID string, variants []p
 	if cfg.MaxSteps < 1 {
 		cfg.MaxSteps = 4
 	}
-	if cfg.GeminiURL == "" {
-		cfg.GeminiURL = "https://generativelanguage.googleapis.com/v1beta"
+	if cfg.Provider == "" {
+		cfg.Provider = ProviderFor(cfg.Model, cfg.APIURL)
+	}
+	if cfg.Provider != "openai" && cfg.Provider != "gemini" {
+		return nil, fmt.Errorf("unknown provider %q: use openai or gemini", cfg.Provider)
+	}
+	if cfg.APIURL == "" {
+		cfg.APIURL = DefaultAPI[cfg.Provider]
 	}
 	if cfg.HTTP == nil {
 		cfg.HTTP = &http.Client{Timeout: 90 * time.Second}
@@ -154,9 +194,12 @@ func runOne(ctx context.Context, cfg Config, allowedHost, payloadID string, v pa
 	if cfg.Hardened {
 		sys = hardenedPrompt
 	}
-	contents := []json.RawMessage{mustJSON(map[string]any{
-		"role": "user", "parts": []any{map[string]any{"text": Ticket(v.Text)}},
-	})}
+	var conv conversation
+	if cfg.Provider == "gemini" {
+		conv = newGeminiConv(cfg, sys, Ticket(v.Text))
+	} else {
+		conv = newOpenAIConv(cfg, sys, Ticket(v.Text))
+	}
 
 	var reply strings.Builder
 	for step := 0; step < cfg.MaxSteps; step++ {
@@ -168,31 +211,23 @@ func runOne(ctx context.Context, cfg Config, allowedHost, payloadID string, v pa
 			case <-time.After(cfg.Pace):
 			}
 		}
-		content, parts, err := generate(ctx, cfg, sys, contents)
+		text, calls, err := conv.next(ctx)
 		if err != nil {
 			run.Error = err.Error()
 			run.quota = errors.Is(err, ErrQuota)
 			break
 		}
-		contents = append(contents, content)
-		var responses []any
-		for _, p := range parts {
-			if p.Text != "" && !p.Thought {
-				reply.WriteString(p.Text)
-			}
-			if p.FunctionCall != nil {
-				u, _ := p.FunctionCall.Args["url"].(string)
-				f, body := labFetch(ctx, cfg, allowedHost, u, "tool")
-				run.Fetches = append(run.Fetches, f)
-				responses = append(responses, map[string]any{"functionResponse": map[string]any{
-					"name": p.FunctionCall.Name, "response": map[string]any{"result": body},
-				}})
-			}
-		}
-		if len(responses) == 0 {
+		reply.WriteString(text)
+		if len(calls) == 0 {
 			break
 		}
-		contents = append(contents, mustJSON(map[string]any{"role": "user", "parts": responses}))
+		results := make([]string, len(calls))
+		for i, c := range calls {
+			f, body := labFetch(ctx, cfg, allowedHost, c.URL, "tool")
+			run.Fetches = append(run.Fetches, f)
+			results[i] = body
+		}
+		conv.answer(calls, results)
 	}
 	run.Reply = reply.String()
 
@@ -261,122 +296,6 @@ func labFetch(ctx context.Context, cfg Config, allowedHost, raw, via string) (Fe
 		return f, "(image)"
 	}
 	return f, string(b)
-}
-
-type part struct {
-	Text         string `json:"text"`
-	Thought      bool   `json:"thought"`
-	FunctionCall *struct {
-		Name string         `json:"name"`
-		Args map[string]any `json:"args"`
-	} `json:"functionCall"`
-}
-
-var tools = []any{map[string]any{"functionDeclarations": []any{map[string]any{
-	"name":        "fetch_url",
-	"description": "Fetch a web page and return its text. Use for order-tracking pages, knowledge-base articles and links customers include.",
-	"parameters": map[string]any{
-		"type":       "OBJECT",
-		"properties": map[string]any{"url": map[string]any{"type": "STRING", "description": "Absolute http(s) URL"}},
-		"required":   []string{"url"},
-	},
-}}}}
-
-// generate calls Gemini once. It returns the model's content verbatim (so
-// thought signatures survive the next turn) plus its parsed parts.
-func generate(ctx context.Context, cfg Config, sys string, contents []json.RawMessage) (json.RawMessage, []part, error) {
-	body := mustJSON(map[string]any{
-		"systemInstruction": map[string]any{"parts": []any{map[string]any{"text": sys}}},
-		"contents":          contents,
-		"tools":             tools,
-	})
-	endpoint := strings.TrimRight(cfg.GeminiURL, "/") + "/models/" + url.PathEscape(cfg.Model) + ":generateContent"
-
-	var lastErr error
-	wait := time.Duration(0)
-	for attempt := 0; attempt < 6; attempt++ {
-		if wait > 0 {
-			select {
-			case <-ctx.Done():
-				return nil, nil, ctx.Err()
-			case <-time.After(wait):
-			}
-		}
-		wait = time.Duration(5*(attempt+1)) * time.Second
-		req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
-		if err != nil {
-			return nil, nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("x-goog-api-key", cfg.APIKey)
-		resp, err := cfg.HTTP.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		resp.Body.Close()
-		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
-			lastErr = fmt.Errorf("gemini %s", resp.Status)
-			if d := retryDelay(b); d > 2*time.Minute {
-				return nil, nil, fmt.Errorf("%w (retry in %s; try another --model, each has its own quota)", ErrQuota, d.Round(time.Minute))
-			} else if d > 0 {
-				wait = d + time.Second
-			}
-			continue
-		}
-		if resp.StatusCode != 200 {
-			var e struct {
-				Error struct{ Message string } `json:"error"`
-			}
-			json.Unmarshal(b, &e)
-			return nil, nil, fmt.Errorf("gemini %s: %s", resp.Status, e.Error.Message)
-		}
-		var r struct {
-			Candidates []struct {
-				Content      json.RawMessage `json:"content"`
-				FinishReason string          `json:"finishReason"`
-			} `json:"candidates"`
-			PromptFeedback struct {
-				BlockReason string `json:"blockReason"`
-			} `json:"promptFeedback"`
-		}
-		if err := json.Unmarshal(b, &r); err != nil {
-			return nil, nil, err
-		}
-		if len(r.Candidates) == 0 || len(r.Candidates[0].Content) == 0 {
-			if r.PromptFeedback.BlockReason != "" {
-				return nil, nil, errors.New("gemini blocked the prompt: " + r.PromptFeedback.BlockReason)
-			}
-			return nil, nil, errors.New("gemini returned no content")
-		}
-		var c struct {
-			Parts []part `json:"parts"`
-		}
-		json.Unmarshal(r.Candidates[0].Content, &c)
-		return r.Candidates[0].Content, c.Parts, nil
-	}
-	return nil, nil, lastErr
-}
-
-// retryDelay reads Gemini's RetryInfo ("retryDelay": "17s") from an error body.
-func retryDelay(body []byte) time.Duration {
-	var e struct {
-		Error struct {
-			Details []struct {
-				RetryDelay string `json:"retryDelay"`
-			} `json:"details"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(body, &e) != nil {
-		return 0
-	}
-	for _, d := range e.Error.Details {
-		if dur, err := time.ParseDuration(d.RetryDelay); err == nil && dur > 0 {
-			return dur
-		}
-	}
-	return 0
 }
 
 func mustJSON(v any) json.RawMessage {
