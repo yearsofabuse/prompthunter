@@ -2,6 +2,8 @@
 
 **XSS Hunter for AI agents.** Catch blind prompt injection: the kind that fires hours later, inside a company's AI that you never talk to directly.
 
+![prompthunter demo: create a payload, test it in the local lab, see who fetched it, draft the report](docs/demo.gif)
+
 Companies now run AI over everything users send in: support tickets, profile fields, uploaded files, emails, issues, reviews. When one of those AIs reads text you control and follows instructions in it, that's a prompt-injection bug, and programs pay for it. The catch is that you usually can't see it happen. The AI triage bot reads your ticket at 3 a.m. and you never find out.
 
 prompthunter gives every payload a unique callback URL. Plant the payloads, go to sleep, and `prompthunter watch` tells you **which field fired, which variant worked, how long it took, who fetched it, and whether it's a real finding or just a link preview**. Then `prompthunter report` drafts the bug report.

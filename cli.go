@@ -137,6 +137,9 @@ var useColor = func() bool {
 	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
+	if os.Getenv("CLICOLOR_FORCE") != "" && os.Getenv("CLICOLOR_FORCE") != "0" {
+		return true
+	}
 	fi, err := os.Stdout.Stat()
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }()
