@@ -29,7 +29,7 @@
 
 <p align="center">
   <img src="docs/demo.gif" alt="prompthunter demo: start the server, create a payload, watch a stage-2 hit arrive, draft the report" width="860">
-  <br><sub>Demo recorded locally. A small script plays the target's AI.</sub>
+  <br><sub>Demo recorded locally. Small scripts play the target's AI: one follows the link, one can only make DNS lookups.</sub>
 </p>
 
 ---

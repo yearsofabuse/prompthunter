@@ -379,6 +379,7 @@ func hitLine(h store.Hit, byID map[string]store.Payload) string {
 }
 
 func humanDur(d time.Duration) string {
+	d = d.Round(time.Second) // same rounding as report
 	switch {
 	case d < time.Minute:
 		return fmt.Sprintf("%ds", int(d.Seconds()))

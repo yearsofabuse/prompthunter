@@ -174,6 +174,15 @@ func cmdServe(args []string) error {
 		DNSZone: *dnsZone, DNSIP: answerIP, DNSNS: *dnsNS,
 	}, st)
 
+	// Bind the DNS port first, so a bad --dns-listen fails before anything starts.
+	var dnsConn net.PacketConn
+	if *dnsZone != "" {
+		dnsConn, err = net.ListenPacket("udp", *dnsListen)
+		if err != nil {
+			return fmt.Errorf("dns listener on %s: %w", *dnsListen, err)
+		}
+	}
+
 	admin := &http.Server{Addr: *adminListen, Handler: srv.Admin(), ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 4)
 	go func() { errc <- admin.ListenAndServe() }()
@@ -199,12 +208,7 @@ func cmdServe(args []string) error {
 		go func() { errc <- pub.ListenAndServe() }()
 		log.Printf("callbacks: listening on %s, advertised as %s", *listen, *baseURL)
 	}
-	var dnsConn net.PacketConn
-	if *dnsZone != "" {
-		dnsConn, err = net.ListenPacket("udp", *dnsListen)
-		if err != nil {
-			return fmt.Errorf("dns listener: %w", err)
-		}
+	if dnsConn != nil {
 		go func() { errc <- srv.ServeDNS(dnsConn) }()
 		log.Printf("dns: answering for *.%s on udp %s (answers point to %v)", strings.Trim(*dnsZone, "."), *dnsListen, answerIP)
 	}
