@@ -183,7 +183,8 @@ func cmdServe(args []string) error {
 		}
 	}
 
-	admin := &http.Server{Addr: *adminListen, Handler: srv.Admin(), ReadHeaderTimeout: 10 * time.Second}
+	admin := &http.Server{Addr: *adminListen, Handler: srv.Admin(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	errc := make(chan error, 4)
 	go func() { errc <- admin.ListenAndServe() }()
 
@@ -194,16 +195,19 @@ func cmdServe(args []string) error {
 			HostPolicy: autocert.HostWhitelist(*acmeDomain),
 			Cache:      autocert.DirCache(*dataDir + "/certs"),
 		}
-		httpsSrv := &http.Server{Addr: ":443", Handler: srv.Public(), ReadHeaderTimeout: 10 * time.Second,
+		httpsSrv := &http.Server{Addr: ":443", Handler: srv.Public(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+			WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 			TLSConfig: &tls.Config{GetCertificate: m.GetCertificate, MinVersion: tls.VersionTLS12}}
 		// Port 80 answers ACME challenges and still records plain-HTTP callbacks.
-		httpSrv := &http.Server{Addr: ":80", Handler: m.HTTPHandler(srv.Public()), ReadHeaderTimeout: 10 * time.Second}
+		httpSrv := &http.Server{Addr: ":80", Handler: m.HTTPHandler(srv.Public()), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+			WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 		public = append(public, httpsSrv, httpSrv)
 		go func() { errc <- httpsSrv.ListenAndServeTLS("", "") }()
 		go func() { errc <- httpSrv.ListenAndServe() }()
 		log.Printf("callbacks: https://%s (and http on :80)", *acmeDomain)
 	} else {
-		pub := &http.Server{Addr: *listen, Handler: srv.Public(), ReadHeaderTimeout: 10 * time.Second}
+		pub := &http.Server{Addr: *listen, Handler: srv.Public(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+			WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 		public = append(public, pub)
 		go func() { errc <- pub.ListenAndServe() }()
 		log.Printf("callbacks: listening on %s, advertised as %s", *listen, *baseURL)

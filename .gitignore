@@ -2,3 +2,16 @@ prompthunter.exe
 prompthunter
 prompthunter-data/
 /dist/
+
+# secrets and local config
+.env
+.env.*
+*.pem
+*.key
+
+# payload files written by `prompthunter file` (they contain your callback URLs)
+prompthunter-*.eml
+prompthunter-*.ics
+prompthunter-*.pdf
+prompthunter-*.png
+prompthunter-*.svg

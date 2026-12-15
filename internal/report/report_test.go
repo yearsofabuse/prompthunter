@@ -52,3 +52,14 @@ func TestDNSLookupNeedsDataLabel(t *testing.T) {
 		t.Fatalf("dns lookup with data wrong:\n%s", md)
 	}
 }
+
+func TestReportIsInertToMarkdownInjection(t *testing.T) {
+	h, p := fixture("a", 1)
+	h.Data = "x` ![img](https://evil.example/x.png) `"
+	h.UserAgent = "ua | col\n# Heading"
+	h.Headers = map[string][]string{"X-Evil": {"a\n```\n![i](https://evil.example/y.png)"}}
+	md := Markdown(h, p, nil)
+	if strings.Contains(md, "`x`") || strings.Contains(md, "\n# Heading") || strings.Contains(md, "\n```\n![i]") {
+		t.Fatalf("hit data broke out of its code span or fence:\n%s", md)
+	}
+}

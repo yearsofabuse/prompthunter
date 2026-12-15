@@ -162,6 +162,12 @@ Each release includes `checksums.txt` with the SHA-256 of every file:
 sha256sum -c checksums.txt --ignore-missing        # Linux
 shasum -a 256 -c checksums.txt --ignore-missing    # macOS
 ```
+
+Releases from v0.2.0 on also carry a signed [build provenance attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations), which proves the archive was built by this repository's release workflow from the tagged commit:
+
+```sh
+gh attestation verify prompthunter_<version>_linux_amd64.tar.gz --repo yearsofabuse/prompthunter
+```
 </details>
 
 ### Install with Go
@@ -458,6 +464,10 @@ Payload IDs are 8 random base32 characters. Callback paths look like `/c/<id>/<v
 - [x] More lab scenarios: email assistant, code-review bot, CRM notes
 
 Ideas and pull requests are welcome in [issues](https://github.com/yearsofabuse/prompthunter/issues).
+
+## Security
+
+Found a vulnerability in prompthunter itself? Please report it privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

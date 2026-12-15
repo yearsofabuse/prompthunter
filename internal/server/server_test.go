@@ -186,6 +186,9 @@ func TestNotifierDedupes(t *testing.T) {
 	if c, _ := bodies[0]["content"].(string); !strings.Contains(c, p.ID) || !strings.Contains(c, "ticket subject") {
 		t.Fatalf("alert text: %q", c)
 	}
+	if am, ok := bodies[0]["allowed_mentions"].(map[string]any); !ok || len(am["parse"].([]any)) != 0 {
+		t.Fatalf("alert does not disable Discord mentions: %v", bodies[0]["allowed_mentions"])
+	}
 }
 
 func TestStorePersists(t *testing.T) {

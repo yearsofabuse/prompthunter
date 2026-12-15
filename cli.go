@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yearsofabuse/prompthunter/internal/classify"
 	"github.com/yearsofabuse/prompthunter/internal/files"
@@ -328,7 +330,58 @@ func payloadIndex(c adminClient) map[string]store.Payload {
 	return m
 }
 
+// safe makes attacker-controlled text harmless to print: control and
+// invisible format characters (terminal escape sequences, bidi overrides,
+// Unicode tag characters) are shown as escapes instead of being interpreted.
+// keepLines keeps newlines and tabs, for bodies.
+func safe(s string, keepLines bool) string {
+	clean := true
+	for _, r := range s {
+		if unicode.In(r, unicode.Cc, unicode.Cf) || r == utf8.RuneError {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case keepLines && (r == '\n' || r == '\t'):
+			b.WriteRune(r)
+		case r == utf8.RuneError:
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case r < 0x100 && unicode.In(r, unicode.Cc, unicode.Cf):
+			fmt.Fprintf(&b, "\\x%02x", r)
+		case unicode.In(r, unicode.Cc, unicode.Cf):
+			fmt.Fprintf(&b, "\\u{%x}", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// safeHit returns a copy of h with every request-derived field made safe to print.
+func safeHit(h store.Hit) store.Hit {
+	h.RemoteIP, h.Method, h.Host = safe(h.RemoteIP, false), safe(h.Method, false), safe(h.Host, false)
+	h.Path, h.Query, h.Data = safe(h.Path, false), safe(h.Query, false), safe(h.Data, false)
+	h.UserAgent, h.Body = safe(h.UserAgent, false), safe(h.Body, true)
+	hd := make(map[string][]string, len(h.Headers))
+	for k, vs := range h.Headers {
+		out := make([]string, len(vs))
+		for i, v := range vs {
+			out[i] = safe(v, false)
+		}
+		hd[safe(k, false)] = out
+	}
+	h.Headers = hd
+	return h
+}
+
 func hitLine(h store.Hit, byID map[string]store.Payload) string {
+	h = safeHit(h)
 	when := dim(h.Time.Local().Format(time.DateTime))
 	ua := dim("UA=" + h.UserAgent)
 	if h.Method == "DNS" {
@@ -422,6 +475,7 @@ func cmdHit(args []string) error {
 	if c.json {
 		return printJSON(h)
 	}
+	h = safeHit(h)
 	fmt.Println(hitLine(h, payloadIndex(c.client)))
 	fmt.Println("    " + dim(classify.Request(h.Method, h.UserAgent).Meaning))
 	fmt.Println()

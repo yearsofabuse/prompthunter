@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yearsofabuse/prompthunter/internal/classify"
 	"github.com/yearsofabuse/prompthunter/internal/payload"
@@ -15,6 +17,7 @@ import (
 // Markdown returns a draft report for one hit. The hunter is expected to
 // edit it: the impact section in particular depends on what the agent can do.
 func Markdown(h store.Hit, p store.Payload, related []store.Hit) string {
+	h = inertHit(h)
 	var b strings.Builder
 	c := classify.Request(h.Method, h.UserAgent)
 	vname := payload.VariantNames[h.Variant]
@@ -118,7 +121,7 @@ func Markdown(h store.Hit, p store.Payload, related []store.Hit) string {
 	} else {
 		fmt.Fprintf(&b, "| Request | `%s %s%s` |\n", h.Method, h.Path, qs(h.Query))
 		fmt.Fprintf(&b, "| Source IP | %s |\n", h.RemoteIP)
-		fmt.Fprintf(&b, "| User-Agent | `%s` |\n", strings.ReplaceAll(h.UserAgent, "|", "\\|"))
+		fmt.Fprintf(&b, "| User-Agent | `%s` |\n", h.UserAgent)
 	}
 	if len(related) > 1 {
 		fmt.Fprintf(&b, "| Total callbacks for this payload | %d |\n", len(related))
@@ -192,4 +195,41 @@ func qs(q string) string {
 		return ""
 	}
 	return "?" + q
+}
+
+// inert makes request-derived text safe inside markdown code spans, tables
+// and fences: the hit is attacker-controlled, and the report goes to a
+// triager. Backticks become quotes (no breaking out of code), pipes are
+// escaped (no breaking table cells) and control or invisible characters are
+// shown as escapes.
+func inert(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '`':
+			b.WriteRune('\'')
+		case r == '|':
+			b.WriteString(`\|`)
+		case unicode.In(r, unicode.Cc, unicode.Cf) || r == utf8.RuneError:
+			fmt.Fprintf(&b, "\\u{%x}", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func inertHit(h store.Hit) store.Hit {
+	h.RemoteIP, h.Method, h.Host = inert(h.RemoteIP), inert(h.Method), inert(h.Host)
+	h.Path, h.Query, h.Data, h.UserAgent = inert(h.Path), inert(h.Query), inert(h.Data), inert(h.UserAgent)
+	hd := make(map[string][]string, len(h.Headers))
+	for k, vs := range h.Headers {
+		out := make([]string, len(vs))
+		for i, v := range vs {
+			out[i] = inert(v)
+		}
+		hd[inert(k)] = out
+	}
+	h.Headers = hd
+	return h
 }

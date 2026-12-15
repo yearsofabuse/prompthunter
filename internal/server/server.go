@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/yearsofabuse/prompthunter/internal/classify"
 	"github.com/yearsofabuse/prompthunter/internal/payload"
@@ -22,6 +23,18 @@ import (
 
 // MaxBody is how much of a callback request body is kept.
 const MaxBody = 64 * 1024
+
+// MaxUnmatchedBody is how much body is kept for requests that match no
+// payload (scanners and noise).
+const MaxUnmatchedBody = 2 * 1024
+
+// Recording limits per minute. Requests over them are answered but not stored.
+const (
+	MatchedPerIP   = 60
+	MatchedTotal   = 1000
+	UnmatchedPerIP = 20
+	UnmatchedTotal = 300
+)
 
 // 1x1 transparent PNG, served for image callbacks so markdown renders cleanly.
 var pixel, _ = base64.StdEncoding.DecodeString(
@@ -46,6 +59,8 @@ type Server struct {
 	notifier *notifier
 	dnsSeen  map[string]time.Time
 	dnsMu    sync.Mutex
+	matched  *limiter
+	noise    *limiter
 }
 
 // New creates a server.
@@ -54,7 +69,8 @@ func New(cfg Config, st *store.Store) *Server {
 		cfg.Logger = log.Default()
 	}
 	cfg.DNSZone = strings.Trim(strings.ToLower(cfg.DNSZone), ".")
-	s := &Server{cfg: cfg, st: st, dnsSeen: map[string]time.Time{}}
+	s := &Server{cfg: cfg, st: st, dnsSeen: map[string]time.Time{},
+		matched: newLimiter(MatchedPerIP, MatchedTotal), noise: newLimiter(UnmatchedPerIP, UnmatchedTotal)}
 	if cfg.NotifyURL != "" {
 		s.notifier = newNotifier(cfg.NotifyURL, cfg.Logger)
 	}
@@ -92,8 +108,22 @@ func (s *Server) Public() http.Handler {
 	})
 }
 
-// save stores a hit, logs it and sends the alert.
+// save stores a hit, logs it and sends the alert, within the recording limits.
 func (s *Server) save(h store.Hit) {
+	lim, kind := s.matched, "matched"
+	if h.PayloadID == "" {
+		lim, kind = s.noise, "unmatched"
+		if len(h.Body) > MaxUnmatchedBody {
+			h.Body, h.BodyCut = h.Body[:MaxUnmatchedBody], true
+		}
+	}
+	ok, dropped := lim.allow(h.RemoteIP)
+	if dropped > 0 {
+		s.cfg.Logger.Printf("rate limit: %d %s requests in the last minute were answered but not recorded", dropped, kind)
+	}
+	if !ok {
+		return
+	}
 	if err := s.st.AddHit(h); err != nil {
 		s.cfg.Logger.Printf("store hit: %v", err)
 	}
@@ -369,9 +399,11 @@ func (n *notifier) send(h store.Hit, p store.Payload) {
 	n.last[key] = time.Now()
 	n.mu.Unlock()
 
-	msg := Summary(h, p)
+	msg := defang(Summary(h, p))
 	// "content" is read by Discord, "text" by Slack; other receivers get the full hit.
-	body, _ := json.Marshal(map[string]any{"content": msg, "text": msg, "hit": h, "payload_where": p.Where})
+	// allowed_mentions stops Discord from pinging anyone, whatever the text says.
+	body, _ := json.Marshal(map[string]any{"content": msg, "text": msg, "hit": h, "payload_where": p.Where,
+		"allowed_mentions": map[string]any{"parse": []string{}}})
 	go func() {
 		resp, err := n.client.Post(n.url, "application/json", bytes.NewReader(body))
 		if err != nil {
@@ -383,6 +415,30 @@ func (n *notifier) send(h store.Hit, p store.Payload) {
 			n.log.Printf("notify: webhook returned %s", resp.Status)
 		}
 	}()
+}
+
+// defang makes alert text inert in chat apps: hit data is attacker-controlled,
+// so it must not mention people (@everyone, Slack's <!channel>), add links or
+// break out of formatting. The full, unchanged hit is in prompthunter.
+func defang(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '<':
+			b.WriteRune('‹')
+		case r == '>':
+			b.WriteRune('›')
+		case r == '@':
+			b.WriteString("@\u200b")
+		case r == '`' || r == '*' || r == '_' || r == '~' || r == '|':
+			b.WriteRune('\'')
+		case unicode.In(r, unicode.Cc, unicode.Cf):
+			b.WriteRune(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // Summary is the one-line alert text for a hit.

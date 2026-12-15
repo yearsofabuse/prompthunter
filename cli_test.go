@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,5 +27,24 @@ func TestHumanDur(t *testing.T) {
 		if got := humanDur(d); got != want {
 			t.Errorf("%v: got %q want %q", d, got, want)
 		}
+	}
+}
+
+func TestSafeEscapesTerminalControl(t *testing.T) {
+	in := "bot\x1b]0;pwned\x07\x1b[2J‮gnp.exe\U000E0041\xff"
+	got := safe(in, false)
+	for _, bad := range []string{"\x1b", "\x07", "‮", "\U000E0041", "\xff"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("safe left %q in %q", bad, got)
+		}
+	}
+	if !strings.HasPrefix(got, "bot\\x1b]0;pwned") {
+		t.Errorf("escape not shown: %q", got)
+	}
+	if safe("line1\nline2\tx", true) != "line1\nline2\tx" || strings.Contains(safe("a\nb", false), "\n") {
+		t.Error("newline handling wrong")
+	}
+	if safe("plain text", false) != "plain text" {
+		t.Error("clean text changed")
 	}
 }
