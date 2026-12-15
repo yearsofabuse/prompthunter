@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="140" viewBox="0 0 560 140">
+  <g transform="translate(10 10)">
+    <!-- chat bubble -->
+    <path d="M24 8 H96 A16 16 0 0 1 112 24 V78 A16 16 0 0 1 96 94 H54 L30 116 V94 H24 A16 16 0 0 1 8 78 V24 A16 16 0 0 1 24 8 Z"
+          fill="none" stroke="#FF5C7A" stroke-width="6" stroke-linejoin="round"/>
+    <!-- crosshair -->
+    <circle cx="60" cy="51" r="22" fill="none" stroke="#FF5C7A" stroke-width="5"/>
+    <line x1="60" y1="19" x2="60" y2="35" stroke="#FF5C7A" stroke-width="5" stroke-linecap="round"/>
+    <line x1="60" y1="67" x2="60" y2="83" stroke="#FF5C7A" stroke-width="5" stroke-linecap="round"/>
+    <line x1="28" y1="51" x2="44" y2="51" stroke="#FF5C7A" stroke-width="5" stroke-linecap="round"/>
+    <line x1="76" y1="51" x2="92" y2="51" stroke="#FF5C7A" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="60" cy="51" r="5" fill="#FF5C7A"/>
+  </g>
+  <text x="148" y="78" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif" font-size="54" font-weight="700" fill="#E6E8EE" letter-spacing="-1">prompt<tspan fill="#FF5C7A">hunter</tspan></text>
+  <text x="150" y="110" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif" font-size="19" fill="#8A92A6">XSS Hunter for AI agents</text>
+</svg>

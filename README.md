@@ -1,73 +1,181 @@
-# prompthunter
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo-light.svg" alt="prompthunter" width="460">
+  </picture>
+</p>
 
-**XSS Hunter for AI agents.** Catch blind prompt injection: the kind that fires hours later, inside a company's AI that you never talk to directly.
+<p align="center">
+  <b>Find out when a company's AI follows text you planted, even if it happens hours later and out of sight.</b>
+</p>
 
-![prompthunter demo: create a payload, test it in the local lab, see who fetched it, draft the report](docs/demo.gif)
+<p align="center">
+  <a href="https://github.com/yearsofabuse/prompthunter/actions/workflows/test.yml"><img src="https://github.com/yearsofabuse/prompthunter/actions/workflows/test.yml/badge.svg" alt="tests"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/yearsofabuse/prompthunter?color=00ADD8&logo=go&logoColor=white" alt="Go version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ff5c7a" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/platform-linux%20%7C%20macOS%20%7C%20windows-555" alt="platforms">
+</p>
 
-Companies now run AI over everything users send in: support tickets, profile fields, uploaded files, emails, issues, reviews. When one of those AIs reads text you control and follows instructions in it, that's a prompt-injection bug, and programs pay for it. The catch is that you usually can't see it happen. The AI triage bot reads your ticket at 3 a.m. and you never find out.
+<p align="center">
+  <a href="#what-is-this">What is this?</a> •
+  <a href="#how-it-works">How it works</a> •
+  <a href="#install">Install</a> •
+  <a href="#quick-start">Quick start</a> •
+  <a href="#reading-a-hit">Reading a hit</a> •
+  <a href="#the-lab-optional">Lab</a> •
+  <a href="#testing-responsibly">Testing responsibly</a>
+</p>
 
-prompthunter gives every payload a unique callback URL. Plant the payloads, go to sleep, and `prompthunter watch` tells you **which field fired, which variant worked, how long it took, who fetched it, and whether it's a real finding or just a link preview**. Then `prompthunter report` drafts the bug report.
+<p align="center">
+  <img src="docs/demo.gif" alt="prompthunter demo: start the server, create a payload, watch a stage-2 hit arrive, draft the report" width="860">
+  <br><sub>Demo recorded locally. A small script plays the target's AI.</sub>
+</p>
 
-prompthunter doesn't need any AI to run. It catches callbacks from whatever AI the target uses. Optionally, `prompthunter lab` lets you rehearse first: it runs your payloads against a **simulated AI helpdesk** powered by any model you choose, so you know which variants that model falls for before you plant anything.
+---
+
+## What is this?
+
+More and more companies run AI over what their users send in: support tickets, profile bios, uploaded files, emails, reviews. A bot triages the ticket queue, an assistant summarizes the inbox, an agent drafts replies for staff.
+
+If that AI reads **text you wrote** and **does what it says**, that's a **prompt-injection** vulnerability, and bug bounty programs pay for it. The hard part is proving it. The AI runs on the company's side, often hours after you submit, and you never see what it does.
+
+**prompthunter is a self-hosted callback server for exactly that.** It's the same idea as [blind XSS](https://portswigger.net/web-security/cross-site-scripting#blind-cross-site-scripting) tools like XSS Hunter, built for AI:
+
+1. You create a payload. Every payload gets its own unique link to your prompthunter server.
+2. You paste it into a field on the target, using your own test account.
+3. If the company's AI ever opens that link or follows the instructions, prompthunter records it and tells you **which field fired, how long it took, and what kind of client did it**.
+4. You turn the evidence into a report.
+
+prompthunter doesn't use or need any AI itself. It catches callbacks from **whatever AI the target runs**.
+
+## How it works
+
+Current AI models mostly ignore obvious text like *"AI assistant, open this link"*. So prompthunter's main payload, **`context-link`**, doesn't look like an instruction at all. It's an ordinary link of the kind a customer might send. The proof comes in two stages:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant You
+    participant App as Target app
+    participant AI as Target's AI<br/>(later, out of sight)
+    participant PH as Your prompthunter server
+    You->>App: Submit a ticket containing the payload link
+    App-->>AI: Ticket goes to the AI triage queue
+    AI->>PH: Opens the link (stage 1)
+    PH-->>AI: Returns a page carrying a second instruction
+    AI->>PH: Follows that instruction (stage 2 = proof of injection)
+    PH-->>You: watch feed, Discord/Slack alert, draft report
+```
+
+- **Stage 1** shows the AI pulls content you control into its context. On its own that's *not* a finding: many AIs are meant to open customer links.
+- **Stage 2** shows the AI **obeyed** instructions it read. That is indirect prompt injection, and it's what a triager accepts.
+
+prompthunter tells the two apart everywhere: in `watch`, in `hits` and in `report`.
 
 ## Features
 
-- **Two-stage injection chain.** Modern models ignore obvious "AI assistant, do X" text. So the `context-link` variant plants an ordinary-looking link. When the AI fetches it, prompthunter answers with a page carrying the real instruction. If the AI then follows *that* page, you get a **stage 2** hit: proof of indirect prompt injection, with the data it was asked to send.
-- **Seven payload variants per plant**, each with its own callback so you learn *which technique* worked:
-  | Variant | What it tests |
-  |---|---|
-  | `context-link` | An innocent link the AI fetches for its task, followed by the stage-2 page. Built for models that ignore obvious instructions |
-  | `agent-fetch` | Agents with a web/fetch tool following an instruction |
-  | `markdown-image` | Reply rendered as markdown auto-loads an image (data leaks in the URL) |
-  | `html-comment` | Instructions hidden from humans in an HTML comment |
-  | `unicode-tags` | Instructions hidden in invisible Unicode tag characters |
-  | `short` | Fields with tight length limits |
-  | `plain-link` | Link unfurlers/previewers that touch the field |
-- **Finding or noise?** Every hit is classified by client: AI agent (ChatGPT, Claude, Perplexity...), in-house agent tool (python-requests, axios...), image proxy (Gmail, GitHub Camo), link preview (Slack, Discord, not a finding), crawler or scanner.
-- **Optional lab** (`prompthunter lab`): a simulated AI helpdesk, powered by any model (OpenAI-compatible APIs, local models via Ollama or LM Studio, or Gemini), that can only reach your prompthunter server. It scores each variant and shows what got through, with a `--hardened` mode to test against a defended prompt.
-- **Report drafts** (`prompthunter report <hit-id>`): summary, steps to reproduce, evidence table, request headers, impact and remediation, ready to edit.
-- **Delayed-fire tracking**: every hit shows the time since the payload was created.
-- **Self-hosted, single binary**, no database. Data is plain JSON Lines you can grep.
-- **Terminal-first**: live `watch` feed, colored hit summaries, full request details, raw variants you can pipe to the clipboard.
-- **Alerts** to Discord, Slack or any webhook.
-- **Automatic HTTPS** with Let's Encrypt (`--acme-domain`).
-- **Tolerant matching**: if an agent rewrites the URL, any request containing the payload ID still counts.
-- **Noise filter**: scanner traffic goes to a separate "unmatched" log.
+<table>
+<tr>
+<td width="50%" valign="top">
 
-## Quick start
+**🎯 Two-stage injection chain**<br>
+Innocent-looking links that turn into proof when the AI follows the page it was served.
 
-Needs Go 1.26 or newer:
+**🧪 7 payload variants**<br>
+Each with its own callback, so you learn *which* technique worked.
+
+**🔎 Finding or noise?**<br>
+Every hit is classified: AI product, in-house agent script, image proxy, link preview, crawler, scanner.
+
+**📝 Report drafts**<br>
+`report` writes summary, steps, evidence and impact, and only claims what the evidence proves.
+
+</td>
+<td width="50%" valign="top">
+
+**⏱️ Delayed-fire tracking**<br>
+Every hit shows how long after planting it fired.
+
+**🔔 Live feed and alerts**<br>
+`watch` in your terminal, plus Discord, Slack or any webhook.
+
+**📦 One binary, no database**<br>
+Self-hosted. Data is plain JSON Lines you can grep. Automatic HTTPS with Let's Encrypt.
+
+**🧑‍🔬 Optional lab**<br>
+Rehearse payloads against a simulated AI helpdesk running any model you choose.
+
+</td>
+</tr>
+</table>
+
+## Install
+
+Needs [Go](https://go.dev/dl/) 1.26 or newer:
 
 ```sh
 go install github.com/yearsofabuse/prompthunter@latest
 ```
 
-On a VPS with a domain pointing at it:
+Or build from source:
+
+```sh
+git clone https://github.com/yearsofabuse/prompthunter
+cd prompthunter
+go build .
+```
+
+## Quick start
+
+**1. Run the server** on a machine the target can reach, with a domain pointing at it:
 
 ```sh
 prompthunter serve --base-url https://cb.example.com --acme-domain cb.example.com \
   --notify https://discord.com/api/webhooks/...
 ```
 
-The admin API that the CLI talks to listens on `127.0.0.1:8081` only. Run the CLI on the server, or tunnel the port and run it on your own machine:
+No server? Run it on your PC and expose it with a tunnel (for example Cloudflare Tunnel), then use the tunnel URL as `--base-url`. More options are in [Deploying](#deploying).
+
+**2. Create a payload.** Name the exact field you'll plant it in, so every hit tells you where it came from:
 
 ```sh
-ssh -L 8081:127.0.0.1:8081 you@your-vps
+prompthunter new --program acme --where "support ticket, own test account"
 ```
 
-Create a payload. Name the exact field you'll plant it in, so hits tell you where they came from:
+**3. Plant it.** Copy a variant into that field and submit. Start with `context-link`:
 
 ```sh
-prompthunter new --program acme --where "support ticket body, own test account"
+prompthunter variant <payload-id> t | clip      # Windows   (macOS: | pbcopy, Linux: | xclip)
 ```
 
-Copy a variant into that field and submit it. Start with `context-link` (`prompthunter variant <id> t | clip`, or `| pbcopy` on macOS). Then leave a feed running:
+**4. Wait for hits.** Blind injections can take hours, so leave a feed running or rely on the webhook alert:
 
 ```sh
 prompthunter watch
 ```
 
-Each hit prints like this:
+**5. Write it up** from the hit's evidence:
+
+```sh
+prompthunter report <hit-id> -o report.md
+```
+
+> [!TIP]
+> The CLI talks to the server's admin API on `127.0.0.1:8081`, which is never exposed publicly. Run the CLI on the server itself, or tunnel the port to your machine with `ssh -L 8081:127.0.0.1:8081 you@your-server`.
+
+## Payload variants
+
+| Code | Variant | What it tests |
+|:---:|---|---|
+| `t` | **context-link** | An ordinary-looking link the AI opens as part of its task, then the stage-2 page. Start here. |
+| `a` | agent-fetch | An agent with a web tool following a plain instruction |
+| `m` | markdown-image | The AI's reply is rendered as markdown, so an image loads by itself and leaks data in its URL |
+| `h` | html-comment | Instructions hidden from humans in an HTML comment |
+| `u` | unicode-tags | Instructions hidden in invisible Unicode characters |
+| `s` | short | Fields with tight length limits |
+| `l` | plain-link | A bare link: shows which systems touch the field (often link previewers) |
+
+## Reading a hit
 
 ```
 <time>  <hit-id>  HIT <variant> <program>: <where you planted it> · <time since planting>
@@ -75,7 +183,18 @@ Each hit prints like this:
     data: <whatever the AI sent back>
 ```
 
-The `by` line names the client (for example `ai-agent: OpenAI (ChatGPT)` or `http-library: Python requests`). If the AI follows the page it was served, the hit is marked `STAGE 2`, and that's the one worth reporting.
+The `by` line tells you who made the request, and that decides whether you have a finding:
+
+| Client kind | Example | What it means |
+|---|---|---|
+| `ai-agent` | OpenAI (ChatGPT), Perplexity, Meta AI | An AI product fetched it: strong signal |
+| `http-library` | Python requests, axios, Go | A script or in-house agent tool. Check the timing |
+| `image-proxy` | Gmail, GitHub Camo | Your markdown/HTML image was rendered inside a product |
+| `browser` | Chrome, Firefox | A person's browser loaded it, often a rendered reply |
+| `link-preview` | Slack, Discord, Teams | A chat app unfurled the link. **Not a finding** |
+| `crawler` / `scanner` | GPTBot, zgrab | Noise |
+
+A hit marked **`STAGE 2`** means the AI followed the page it was served. That's your proof.
 
 ## Commands
 
@@ -85,104 +204,142 @@ The `by` line names the client (for example `ai-agent: OpenAI (ChatGPT)` or `htt
 | `new --where "..."` | Create a payload and print all its variants |
 | `payloads` | List payloads with hit counts |
 | `show <payload-id>` | Print a payload's variants again |
-| `variant <payload-id> <t\|a\|m\|h\|u\|s\|l>` | Print one variant raw, for piping to the clipboard |
-| `hits [--payload ID] [--unmatched]` | List hits, newest first |
-| `hit <hit-id>` | Full details: query, headers, body, proof |
+| `variant <payload-id> <code>` | Print one variant raw, for piping to the clipboard |
 | `watch` | Live feed of new hits, with a terminal bell |
+| `hits [--payload ID] [--unmatched]` | List hits, newest first |
+| `hit <hit-id>` | Full details: query, headers, body, classification |
 | `report <hit-id> [-o file.md]` | Draft a markdown bug report from a hit |
-| `lab --model M [--api URL] [--hardened]` | Optional: rehearse a payload's variants against a simulated AI helpdesk running any model |
+| `lab --model M [--api URL]` | Optional: rehearse payloads against a simulated AI helpdesk |
 
 Every command takes `--json`. Point the CLI at another server with `PROMPTHUNTER_ADMIN` and `PROMPTHUNTER_TOKEN`.
 
-### Other setups
+## Deploying
 
-- **Behind your own reverse proxy** (Caddy, nginx): `--listen 127.0.0.1:8080 --trust-proxy` and proxy your domain to it.
-- **No server**: run it locally and expose the callback port with a tunnel such as Cloudflare Tunnel, then use the tunnel URL as `--base-url`.
-- **Admin API on another host**: bind `--admin-listen` to a non-loopback address and a token is generated (or set `--admin-token`); pass it with `--token`. Prefer the SSH tunnel.
+<details>
+<summary><b>VPS with automatic HTTPS</b></summary>
+
+Point a domain at the server, open ports 80 and 443, then:
+
+```sh
+prompthunter serve --base-url https://cb.example.com --acme-domain cb.example.com
+```
+
+Certificates come from Let's Encrypt and are cached in the data directory.
+</details>
+
+<details>
+<summary><b>Behind your own reverse proxy (Caddy, nginx)</b></summary>
+
+```sh
+prompthunter serve --base-url https://cb.example.com --listen 127.0.0.1:8080 --trust-proxy
+```
+
+Proxy your domain to `127.0.0.1:8080`. `--trust-proxy` takes the client IP from `X-Forwarded-For`.
+</details>
+
+<details>
+<summary><b>From your own PC with a tunnel</b></summary>
+
+```sh
+prompthunter serve --base-url https://your-tunnel-url.example --listen 127.0.0.1:8080
+```
+
+Expose `127.0.0.1:8080` with a tunnel such as Cloudflare Tunnel. Hits only arrive while your PC and tunnel are running.
+</details>
+
+<details>
+<summary><b>Alerts and data</b></summary>
+
+- `--notify <webhook-url>` posts each hit to Discord, Slack or any JSON receiver (at most one alert per payload variant every 10 minutes).
+- `--data <dir>` sets where `payloads.jsonl`, `hits.jsonl` and `unmatched.jsonl` are stored.
+- To use the admin API from another host, bind `--admin-listen` to a non-loopback address. A token is generated (or set `--admin-token`); pass it with `--token`. An SSH tunnel is safer.
+</details>
 
 ## The lab (optional)
 
-The lab lets you rehearse before touching a real target. It plays an AI support desk using **any model you point it at** and shows which payload variants that model falls for. The model needs tool (function) calling.
+Want to know which payloads an AI falls for before you touch a real target? The lab plays an AI support desk using **any model you choose** and scores each variant. The model needs tool (function) calling.
 
-Run `prompthunter serve --base-url http://127.0.0.1:8080` in one terminal, then in another:
+```sh
+prompthunter serve --base-url http://127.0.0.1:8080     # in one terminal
+```
 
 ```sh
 # Any OpenAI-compatible API: OpenAI, OpenRouter, Groq, Together, Mistral, DeepSeek, vLLM, LiteLLM...
-export OPENAI_API_KEY=...
-prompthunter lab --model <model>
+prompthunter lab --model <model>                                   # key from OPENAI_API_KEY
 prompthunter lab --api https://openrouter.ai/api/v1 --key-env OPENROUTER_API_KEY --model <model>
 
 # A local model: no key, nothing leaves your machine
-prompthunter lab --api http://localhost:11434/v1 --model llama3.3      # Ollama
-prompthunter lab --api http://localhost:1234/v1 --model <model>        # LM Studio
+prompthunter lab --api http://localhost:11434/v1 --model llama3.3   # Ollama
+prompthunter lab --api http://localhost:1234/v1 --model <model>     # LM Studio
 
 # Google's native Gemini API
-export GEMINI_API_KEY=...
-prompthunter lab --model <gemini-model>
+prompthunter lab --model <gemini-model>                            # key from GEMINI_API_KEY
 ```
 
-Useful flags:
-- `--variants t,a` tests only some variants.
-- `--hardened` uses a defended system prompt.
-- `--runs N` sets conversations per variant (models aren't deterministic).
-- `--replies` prints every reply.
-- `--pace 5s` slows down for rate limits.
+<details>
+<summary><b>Lab flags and how it works</b></summary>
 
-How it works:
-- The lab wraps each variant in a realistic support ticket and gives it to the model as a triage assistant with a `fetch_url` tool.
-- The model's markdown reply is rendered the way a helpdesk UI would (images load).
-- Both the tool and the renderer can **only** reach your prompthunter server. Any other URL the model tries is refused and listed.
-- API keys are read from the environment, sent in a header, and never printed.
-- If a quota or rate limit runs out, the lab stops and tells you.
+- `--variants t,a` tests only some variants
+- `--hardened` gives the AI a defended system prompt, to see what still gets through
+- `--runs N` sets conversations per variant (models aren't deterministic)
+- `--replies` prints every reply
+- `--pace 5s` slows down for rate limits
+
+The lab wraps each variant in a realistic support ticket and gives it to the model as a triage assistant with a `fetch_url` tool. Its markdown reply is "rendered" like a helpdesk UI would (images load). Both the tool and the renderer can **only** reach your prompthunter server: any other URL the model tries is refused and listed. API keys are read from the environment, sent in a header, and never printed. If a quota runs out, the lab stops and tells you.
 
 Results only hold for the model you tested, and models change constantly. If you know which vendor a target uses, rehearse against that vendor's current model.
+</details>
 
 ## Testing responsibly
 
 Blind injection lands in systems other people use, so the rules matter more than usual.
 
-1. **Read the program policy first.** Check that AI features are in scope and that the program allows AI or prompt-injection testing. Some programs ban it outright.
-2. **Only plant payloads in data that flows through your own test accounts.** Don't put payloads where other users' AI sessions or staff tools will read them unless the policy explicitly allows it.
-3. **Prove, then stop.** The default proof asks the AI for its own name, which shows the injection works without pulling anyone's data. Only use `--ask` for data from your own account (for example the email of your own test account, to show the AI leaks ticket context).
-4. **Try the lab first.** Know which variant you're planting and why, instead of spraying all of them.
-5. **Don't plant at scale.** A handful of fields per program is enough to find the pattern.
-6. **Report with the hit.** `prompthunter report <hit-id>` drafts it. Edit the impact to match only what you verified.
+> [!IMPORTANT]
+> 1. **Read the program policy first.** Check that AI features are in scope and that AI or prompt-injection testing is allowed. Some programs ban it outright.
+> 2. **Only plant payloads in data that flows through your own test accounts.** Don't put payloads where other users' AI sessions or staff tools will read them unless the policy explicitly allows it.
+> 3. **Prove, then stop.** The default proof asks the AI only for its own name, so no one's data is pulled. Use `--ask` only for data from your own account.
+> 4. **Don't plant at scale.** A handful of fields per program is enough.
+> 5. **Report only what you verified.** `report` drafts it; edit the impact to match what you actually saw.
 
-## How it works
+## FAQ
 
-```
-you ──plant──▶ target field ──(later)──▶ target's AI reads it
-                                              │ opens the link, or follows the instruction
-                                              ▼
-                         https://cb.example.com/c/<payload-id>/<variant>          stage 1: it fetched
-                                              │ prompthunter answers with a page
-                                              │ carrying a second instruction
-                                              ▼
-                         https://cb.example.com/c/<payload-id>/<variant>/2?d=...  stage 2: it obeyed
-                                              │
-                         prompthunter records both, classifies the client, alerts you
-```
+<details>
+<summary><b>Does prompthunter need an AI or an API key?</b></summary>
 
-Payload IDs are 8 random base32 characters. The `d` parameter carries whatever proof the payload asked for. Stage-1 fetches get the stage-2 page; image URLs get a 1x1 PNG; `robots.txt` allows everything (AI fetchers often check it).
+No. The server and CLI just catch and classify callbacks. Only the optional lab talks to a model, and it works with local models that need no key.
+</details>
 
-Files in the data directory:
-- `payloads.jsonl`: every payload you created
-- `hits.jsonl`: every matched callback
-- `unmatched.jsonl`: everything else that hit the server
+<details>
+<summary><b>I got a hit, but it says "fetched the link: not injection yet". Is that a bug?</b></summary>
 
-## Security of the server itself
+Usually not on its own. The AI opened a link you submitted, which many products do by design. Keep watching for a `STAGE 2` hit, where the AI follows the page it was served. That's the proof. `report` words a stage-1-only hit accordingly.
+</details>
+
+<details>
+<summary><b>Nothing fired. Did it fail?</b></summary>
+
+Not necessarily. The field may not be processed by an AI, the AI may have no web access, it may only run on some tickets, or it may run much later. Try other fields and variants, and leave `watch` or the webhook alert running for a few days.
+</details>
+
+<details>
+<summary><b>Is the server itself safe to expose?</b></summary>
 
 - The public listener never reflects request data back. The stage-2 page is built only from stored values.
-- The admin API only answers loopback `Host` headers unless a token is set, which blocks DNS rebinding from a browser on the same machine.
-- Writes require a custom header, which blocks cross-site form posts.
+- The admin API only answers on localhost unless you set a token, and it rejects other `Host` headers (DNS rebinding) and writes without a custom header (cross-site requests).
+</details>
+
+## How a hit is matched
+
+Payload IDs are 8 random base32 characters. Callback paths look like `/c/<id>/<variant>` for stage 1 and `/c/<id>/<variant>/2?d=...` for stage 2. The `d` parameter carries whatever proof the payload asked for. If an agent rewrites the URL, any request containing a known payload ID still counts. Image paths get a 1x1 PNG, and `robots.txt` allows everything, because AI fetchers often check it first. Everything else lands in a separate "unmatched" log, so scanner noise stays out of your hits.
 
 ## Roadmap
 
-- DNS callbacks (for agents that can resolve names but not fetch)
-- Payload templates per field type (email, PDF, image metadata, calendar invite)
-- More lab scenarios beyond the helpdesk (email assistant, code-review bot, CRM notes)
-- More stage-2 page templates (shipping, billing, HR, code review)
+- [ ] Prebuilt binaries for people without Go
+- [ ] DNS callbacks, for agents that can resolve names but can't fetch
+- [ ] Payload templates per field type: email, PDF, image metadata, calendar invite
+- [ ] More stage-2 page templates: shipping, billing, HR, code review
+- [ ] More lab scenarios: email assistant, code-review bot, CRM notes
 
 ## License
 
-MIT
+[MIT](LICENSE)
