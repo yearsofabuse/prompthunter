@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/yearsofabuse/prompthunter/releases/latest"><img src="https://img.shields.io/github/v/release/yearsofabuse/prompthunter?color=ff5c7a" alt="latest release"></a>
   <a href="https://github.com/yearsofabuse/prompthunter/actions/workflows/test.yml"><img src="https://github.com/yearsofabuse/prompthunter/actions/workflows/test.yml/badge.svg" alt="tests"></a>
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/yearsofabuse/prompthunter?color=00ADD8&logo=go&logoColor=white" alt="Go version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-ff5c7a" alt="MIT license"></a>
@@ -111,13 +112,58 @@ Rehearse payloads against a simulated AI helpdesk running any model you choose.
 
 ## Install
 
+### Download a prebuilt binary (no Go needed)
+
+Grab the file for your system from the **[latest release](https://github.com/yearsofabuse/prompthunter/releases/latest)**:
+
+| System | File |
+|---|---|
+| Windows (most PCs) | `prompthunter_<version>_windows_amd64.zip` |
+| Windows on ARM | `prompthunter_<version>_windows_arm64.zip` |
+| macOS (Apple Silicon: M1 and later) | `prompthunter_<version>_darwin_arm64.tar.gz` |
+| macOS (Intel) | `prompthunter_<version>_darwin_amd64.tar.gz` |
+| Linux / VPS | `prompthunter_<version>_linux_amd64.tar.gz` |
+| Linux on ARM (Raspberry Pi, Graviton) | `prompthunter_<version>_linux_arm64.tar.gz` |
+
+Unpack it and run `prompthunter` from that folder, or move it somewhere on your `PATH`. On a Linux VPS, for example:
+
+```sh
+curl -LO https://github.com/yearsofabuse/prompthunter/releases/latest/download/prompthunter_<version>_linux_amd64.tar.gz
+tar -xzf prompthunter_*_linux_amd64.tar.gz
+sudo mv prompthunter_*_linux_amd64/prompthunter /usr/local/bin/
+prompthunter version
+```
+
+<details>
+<summary><b>macOS says the app "can't be opened"</b></summary>
+
+The binaries aren't signed with an Apple developer certificate, so macOS quarantines them on download. Clear the flag once:
+
+```sh
+xattr -d com.apple.quarantine ./prompthunter
+```
+</details>
+
+<details>
+<summary><b>Verify the download</b></summary>
+
+Each release includes `checksums.txt` with the SHA-256 of every file:
+
+```sh
+sha256sum -c checksums.txt --ignore-missing        # Linux
+shasum -a 256 -c checksums.txt --ignore-missing    # macOS
+```
+</details>
+
+### Install with Go
+
 Needs [Go](https://go.dev/dl/) 1.26 or newer:
 
 ```sh
 go install github.com/yearsofabuse/prompthunter@latest
 ```
 
-Or build from source:
+### Build from source
 
 ```sh
 git clone https://github.com/yearsofabuse/prompthunter
@@ -334,7 +380,6 @@ Payload IDs are 8 random base32 characters. Callback paths look like `/c/<id>/<v
 
 ## Roadmap
 
-- [ ] Prebuilt binaries for people without Go
 - [ ] DNS callbacks, for agents that can resolve names but can't fetch
 - [ ] Payload templates per field type: email, PDF, image metadata, calendar invite
 - [ ] More stage-2 page templates: shipping, billing, HR, code review

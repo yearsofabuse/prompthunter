@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -27,7 +28,18 @@ import (
 	"github.com/yearsofabuse/prompthunter/internal/store"
 )
 
-var version = "0.1.0-dev"
+// version is set at release time with -ldflags "-X main.version=...".
+// For `go install ...@vX.Y.Z` builds it falls back to the module version.
+var version = "dev"
+
+func init() {
+	if version != "dev" {
+		return
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		version = strings.TrimPrefix(bi.Main.Version, "v")
+	}
+}
 
 const usage = `prompthunter %s: blind prompt-injection callback server
 
