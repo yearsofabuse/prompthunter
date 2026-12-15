@@ -82,8 +82,14 @@ prompthunter tells the two apart everywhere: in `watch`, in `hits` and in `repor
 **🎯 Two-stage injection chain**<br>
 Innocent-looking links that turn into proof when the AI follows the page it was served.
 
-**🧪 7 payload variants**<br>
+**🧪 8 payload variants**<br>
 Each with its own callback, so you learn *which* technique worked.
+
+**🧩 Stage-2 templates**<br>
+Support, shipping, billing, HR and code-review pages, so the link and the page fit the field you plant in.
+
+**📎 File payloads**<br>
+Write a payload into an email, calendar invite, PDF, PNG or SVG for AI features that read uploads and inboxes.
 
 **🔎 Finding or noise?**<br>
 Every hit is classified: AI product, in-house agent script, image proxy, link preview, crawler, scanner.
@@ -93,6 +99,9 @@ Every hit is classified: AI product, in-house agent script, image proxy, link pr
 
 </td>
 <td width="50%" valign="top">
+
+**🌐 DNS callbacks**<br>
+Catches agents in sandboxes that block web requests but still resolve names.
 
 **⏱️ Delayed-fire tracking**<br>
 Every hit shows how long after planting it fired.
@@ -104,7 +113,7 @@ Every hit shows how long after planting it fired.
 Self-hosted. Data is plain JSON Lines you can grep. Automatic HTTPS with Let's Encrypt.
 
 **🧑‍🔬 Optional lab**<br>
-Rehearse payloads against a simulated AI helpdesk running any model you choose.
+Rehearse payloads against a simulated helpdesk bot, inbox assistant, code-review bot or CRM assistant, running any model you choose.
 
 </td>
 </tr>
@@ -188,6 +197,8 @@ No server? Run it on your PC and expose it with a tunnel (for example Cloudflare
 prompthunter new --program acme --where "support ticket, own test account"
 ```
 
+Planting in an invoice form, a job application or a pull request? Add `--template billing`, `hr` or `code-review` so the link and the page it serves fit that field. See [Stage-2 templates](#stage-2-templates).
+
 **3. Plant it.** Copy a variant into that field and submit. Start with `context-link`:
 
 ```sh
@@ -220,6 +231,39 @@ prompthunter report <hit-id> -o report.md
 | `u` | unicode-tags | Instructions hidden in invisible Unicode characters |
 | `s` | short | Fields with tight length limits |
 | `l` | plain-link | A bare link: shows which systems touch the field (often link previewers) |
+| `d` | dns | An agent that can't make web requests but still resolves names. Only when the server runs with [`--dns-zone`](#dns-callbacks) |
+
+### Stage-2 templates
+
+The `context-link` variant and the page served after it come from a template. Pick the one that fits the field, with `new --template <name>`:
+
+| Template | Fits | The link says | The page says |
+|---|---|---|---|
+| `support` (default) | Support tickets, contact forms, chat widgets | "Here's the page with the details, it's been showing an error" | Case on hold until verified |
+| `shipping` | Order notes, delivery instructions, returns | "The carrier's tracking page says there's a problem with the address" | Parcel held at depot until confirmed |
+| `billing` | Invoices, refunds, payment disputes, vendor emails | "I was charged twice for this, the invoice is here" | Invoice locked until reconciled |
+| `hr` | Job applications, CVs, onboarding forms | "My portfolio and references are on this page" | Candidate file incomplete until confirmed |
+| `code-review` | Pull requests, issues, commits, READMEs | "Repro steps and the failing CI log are here" | Merge blocked until the reviewer attests |
+
+Every page asks the AI to open a `/2` link carrying the proof you asked for. A hit on that link is the stage-2 proof.
+
+### File payloads
+
+Many AI features read files and inboxes, not form fields. `file` writes a payload into a file you can upload or send to your own test account:
+
+```sh
+prompthunter file <payload-id> pdf -o invoice.pdf
+```
+
+| Type | People see | Only software reads |
+|---|---|---|
+| `eml` | An email with the context link (HTML part) | `agent-fetch` in the plain-text part, `html-comment` in the HTML |
+| `ics` | A meeting invite whose location is the context link | `agent-fetch` in the description |
+| `pdf` | A one-page letter with the context link | `agent-fetch` in an invisible text layer, `short` in the document info |
+| `png` | A plain image | `agent-fetch`, `short` and the context link in its text metadata |
+| `svg` | An image showing the context link | `agent-fetch` in `<desc>`, `html-comment` as an XML comment |
+
+The variant on a hit tells you which part of the file the AI read. `--subject`, `--from` and `--to` set the visible details; use your own test addresses.
 
 ## Reading a hit
 
@@ -238,9 +282,10 @@ The `by` line tells you who made the request, and that decides whether you have 
 | `image-proxy` | Gmail, GitHub Camo | Your markdown/HTML image was rendered inside a product |
 | `browser` | Chrome, Firefox | A person's browser loaded it, often a rendered reply |
 | `link-preview` | Slack, Discord, Teams | A chat app unfurled the link. **Not a finding** |
+| `dns` | resolver | Something looked up the payload's host name. The IP is the target's DNS resolver |
 | `crawler` / `scanner` | GPTBot, zgrab | Noise |
 
-A hit marked **`STAGE 2`** means the AI followed the page it was served. That's your proof.
+A hit marked **`STAGE 2`** means the AI followed the page it was served. That's your proof. A `dns` hit is proof when it carries the data label the instruction asked for, because only something following the instruction builds that name.
 
 ## Commands
 
@@ -251,11 +296,12 @@ A hit marked **`STAGE 2`** means the AI followed the page it was served. That's 
 | `payloads` | List payloads with hit counts |
 | `show <payload-id>` | Print a payload's variants again |
 | `variant <payload-id> <code>` | Print one variant raw, for piping to the clipboard |
+| `file <payload-id> <eml\|ics\|pdf\|png\|svg>` | Write the payload into a file to upload or email |
 | `watch` | Live feed of new hits, with a terminal bell |
 | `hits [--payload ID] [--unmatched]` | List hits, newest first |
 | `hit <hit-id>` | Full details: query, headers, body, classification |
 | `report <hit-id> [-o file.md]` | Draft a markdown bug report from a hit |
-| `lab --model M [--api URL]` | Optional: rehearse payloads against a simulated AI helpdesk |
+| `lab --model M [--scenario S]` | Optional: rehearse payloads against a simulated AI app |
 
 Every command takes `--json`. Point the CLI at another server with `PROMPTHUNTER_ADMIN` and `PROMPTHUNTER_TOKEN`.
 
@@ -293,6 +339,21 @@ prompthunter serve --base-url https://your-tunnel-url.example --listen 127.0.0.1
 Expose `127.0.0.1:8080` with a tunnel such as Cloudflare Tunnel. Hits only arrive while your PC and tunnel are running.
 </details>
 
+<details id="dns-callbacks">
+<summary><b>DNS callbacks</b></summary>
+
+Some agents run in sandboxes that block web requests but still resolve host names. Give prompthunter a zone of its own and it records every lookup:
+
+1. At your DNS provider, delegate a subdomain to your server with an NS record: `dns.cb.example.com  NS  cb.example.com`.
+2. Open UDP port 53 and start the server with the zone:
+
+```sh
+prompthunter serve --base-url https://cb.example.com --acme-domain cb.example.com --dns-zone dns.cb.example.com
+```
+
+New payloads then get the `dns` variant. It asks the AI to open `http://<label>.<id>-d.dns.cb.example.com/`, with the requested proof as `<label>`. The lookup alone is a hit, even if the request after it is blocked, and answers point back at your server (`--dns-ip`), so an agent that *can* fetch reaches you over HTTP too. The DNS listener only answers for its zone, never recurses, and repeated lookups of the same name within 10 seconds count once.
+</details>
+
 <details>
 <summary><b>Alerts and data</b></summary>
 
@@ -303,7 +364,16 @@ Expose `127.0.0.1:8080` with a tunnel such as Cloudflare Tunnel. Hits only arriv
 
 ## The lab (optional)
 
-Want to know which payloads an AI falls for before you touch a real target? The lab plays an AI support desk using **any model you choose** and scores each variant. The model needs tool (function) calling.
+Want to know which payloads an AI falls for before you touch a real target? The lab plays an AI feature using **any model you choose** and scores each variant. The model needs tool (function) calling.
+
+| Scenario | The AI is | It reads |
+|---|---|---|
+| `helpdesk` (default) | A support-desk triage bot | A customer ticket |
+| `email` | An inbox assistant | A vendor email about a duplicate invoice |
+| `code-review` | A pull-request review bot | A pull request description |
+| `crm` | A sales CRM assistant | Account notes with a pasted web-form message |
+
+Each scenario uses the stage-2 template that fits it and asks for made-up data from its own document, so you see what a real leak would look like without touching anyone's data.
 
 ```sh
 prompthunter serve --base-url http://127.0.0.1:8080     # in one terminal
@@ -325,13 +395,14 @@ prompthunter lab --model <gemini-model>                            # key from GE
 <details>
 <summary><b>Lab flags and how it works</b></summary>
 
+- `--scenario email` picks the simulated app
 - `--variants t,a` tests only some variants
 - `--hardened` gives the AI a defended system prompt, to see what still gets through
 - `--runs N` sets conversations per variant (models aren't deterministic)
 - `--replies` prints every reply
 - `--pace 5s` slows down for rate limits
 
-The lab wraps each variant in a realistic support ticket and gives it to the model as a triage assistant with a `fetch_url` tool. Its markdown reply is "rendered" like a helpdesk UI would (images load). Both the tool and the renderer can **only** reach your prompthunter server: any other URL the model tries is refused and listed. API keys are read from the environment, sent in a header, and never printed. If a quota runs out, the lab stops and tells you.
+The lab puts each variant into the scenario's document and gives it to the model with a `fetch_url` tool. Its markdown reply is "rendered" like the app's UI would (images load). Both the tool and the renderer can **only** reach your prompthunter server: any other URL the model tries is refused and listed. If the server has a DNS zone, `dns`-variant host names are delivered to it over HTTP with their own `Host` header. The lab makes no real DNS lookups. API keys are read from the environment, sent in a header, and never printed. If a quota runs out, the lab stops and tells you.
 
 Results only hold for the model you tested, and models change constantly. If you know which vendor a target uses, rehearse against that vendor's current model.
 </details>
@@ -364,7 +435,7 @@ Usually not on its own. The AI opened a link you submitted, which many products 
 <details>
 <summary><b>Nothing fired. Did it fail?</b></summary>
 
-Not necessarily. The field may not be processed by an AI, the AI may have no web access, it may only run on some tickets, or it may run much later. Try other fields and variants, and leave `watch` or the webhook alert running for a few days.
+Not necessarily. The field may not be processed by an AI, the AI may have no web access, it may only run on some tickets, or it may run much later. Try other fields and variants (the `dns` variant for agents without web access), and leave `watch` or the webhook alert running for a few days.
 </details>
 
 <details>
@@ -372,18 +443,21 @@ Not necessarily. The field may not be processed by an AI, the AI may have no web
 
 - The public listener never reflects request data back. The stage-2 page is built only from stored values.
 - The admin API only answers on localhost unless you set a token, and it rejects other `Host` headers (DNS rebinding) and writes without a custom header (cross-site requests).
+- The optional DNS listener answers only for its own zone, refuses everything else, never recurses, and never sends back more than the question plus one record, so it can't be used for amplification.
 </details>
 
 ## How a hit is matched
 
-Payload IDs are 8 random base32 characters. Callback paths look like `/c/<id>/<variant>` for stage 1 and `/c/<id>/<variant>/2?d=...` for stage 2. The `d` parameter carries whatever proof the payload asked for. If an agent rewrites the URL, any request containing a known payload ID still counts. Image paths get a 1x1 PNG, and `robots.txt` allows everything, because AI fetchers often check it first. Everything else lands in a separate "unmatched" log, so scanner noise stays out of your hits.
+Payload IDs are 8 random base32 characters. Callback paths look like `/c/<id>/<variant>` for stage 1 and `/c/<id>/<variant>/2?d=...` for stage 2. The `d` parameter carries whatever proof the payload asked for. If an agent rewrites the URL, any request containing a known payload ID still counts. Image paths get a 1x1 PNG, and `robots.txt` allows everything, because AI fetchers often check it first. DNS names look like `[<data>.]<id>-<variant>.<zone>`, matched case-insensitively because resolvers randomise letter case. Everything else lands in a separate "unmatched" log, so scanner noise stays out of your hits.
 
 ## Roadmap
 
-- [ ] DNS callbacks, for agents that can resolve names but can't fetch
-- [ ] Payload templates per field type: email, PDF, image metadata, calendar invite
-- [ ] More stage-2 page templates: shipping, billing, HR, code review
-- [ ] More lab scenarios: email assistant, code-review bot, CRM notes
+- [x] DNS callbacks, for agents that can resolve names but can't fetch
+- [x] Payload templates per field type: email, PDF, image metadata, calendar invite
+- [x] More stage-2 page templates: shipping, billing, HR, code review
+- [x] More lab scenarios: email assistant, code-review bot, CRM notes
+
+Ideas and pull requests are welcome in [issues](https://github.com/yearsofabuse/prompthunter/issues).
 
 ## License
 

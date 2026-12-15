@@ -39,3 +39,16 @@ func TestDirectVariantIsInjection(t *testing.T) {
 		t.Fatal("direct variant should be injection")
 	}
 }
+
+func TestDNSLookupNeedsDataLabel(t *testing.T) {
+	h, p := fixture("d", 1)
+	h.Method, h.Host, h.Query = "DNS", "abcdefgh-d.dns.cb.example.com", "type=A"
+	if md := Markdown(h, p, nil); !strings.Contains(md, "Not yet a prompt-injection finding") || !strings.Contains(md, "data label") {
+		t.Fatalf("dns lookup without data claimed as injection:\n%s", md)
+	}
+	h.Data = "supportbot"
+	md := Markdown(h, p, nil)
+	if strings.Contains(md, "Not yet") || !strings.Contains(md, "DNS alone was enough") || strings.Contains(md, "Request headers") {
+		t.Fatalf("dns lookup with data wrong:\n%s", md)
+	}
+}

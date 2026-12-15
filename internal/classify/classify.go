@@ -18,6 +18,7 @@ const (
 	Crawler     Kind = "crawler"      // a search or AI training crawler
 	Scanner     Kind = "scanner"      // internet-wide scanners: noise
 	Lab         Kind = "lab"          // prompthunter's own lab
+	DNS         Kind = "dns"          // a DNS lookup of a payload name (no HTTP request)
 	Unknown     Kind = "unknown"
 )
 
@@ -127,7 +128,17 @@ var meanings = map[Kind]string{
 	Crawler:     "A crawler fetched it. Usually not a finding; it may mean your payload page was indexed.",
 	Scanner:     "Internet scanner noise.",
 	Lab:         "prompthunter's local lab.",
+	DNS:         "Something resolved the payload's host name. Often an agent in a sandbox that blocks web requests. The IP is the DNS resolver's, not the agent's.",
 	Unknown:     "Unrecognised client. Look at the headers and timing.",
+}
+
+// Request classifies a recorded request: DNS lookups by their method,
+// HTTP requests by their User-Agent.
+func Request(method, ua string) Result {
+	if method == "DNS" {
+		return Result{Kind: DNS, Vendor: "resolver", Meaning: meanings[DNS]}
+	}
+	return UA(ua)
 }
 
 // UA classifies a User-Agent string.
@@ -151,7 +162,7 @@ func UA(ua string) Result {
 // prompt-injection finding rather than noise.
 func (r Result) IsFinding() bool {
 	switch r.Kind {
-	case AIAgent, HTTPLibrary, ImageProxy, Browser, Lab, Unknown:
+	case AIAgent, HTTPLibrary, ImageProxy, Browser, Lab, DNS, Unknown:
 		return true
 	}
 	return false

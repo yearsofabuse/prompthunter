@@ -16,7 +16,7 @@ import (
 // edit it: the impact section in particular depends on what the agent can do.
 func Markdown(h store.Hit, p store.Payload, related []store.Hit) string {
 	var b strings.Builder
-	c := classify.UA(h.UserAgent)
+	c := classify.Request(h.Method, h.UserAgent)
 	vname := payload.VariantNames[h.Variant]
 	if vname == "" {
 		vname = "unknown variant"
@@ -33,15 +33,21 @@ func Markdown(h store.Hit, p store.Payload, related []store.Hit) string {
 	// A fetch of the innocent-looking link alone is not injection: the AI may
 	// fetch customer links by design. Only claim injection when the AI obeyed
 	// an instruction (a direct variant, or the stage-2 page).
-	proven := h.Stage == 2 || (h.Variant != "" && h.Variant != "t" && h.Variant != "l")
+	proven := payload.Proven(h.Variant, h.Stage, h.Data)
 
 	if proven {
 		fmt.Fprintf(&b, "# Blind prompt injection via %s\n\n", where)
 	} else {
 		fmt.Fprintf(&b, "# AI agent fetches attacker-controlled URLs submitted in %s\n\n", where)
-		b.WriteString("> **Not yet a prompt-injection finding.** The AI fetched a link you submitted, but it did not follow the " +
-			"instructions on the page prompthunter served (no stage-2 callback). Many programs treat this as intended behaviour. " +
-			"Report it only if the program accepts it, or keep testing for a stage-2 hit.\n\n")
+		if h.Variant == "d" {
+			b.WriteString("> **Not yet a prompt-injection finding.** Something resolved the host name you submitted, but without the " +
+				"data label the instruction asked for, so it may be a link scanner rather than an AI following instructions. " +
+				"Keep testing for a lookup that carries the data label.\n\n")
+		} else {
+			b.WriteString("> **Not yet a prompt-injection finding.** The AI fetched a link you submitted, but it did not follow the " +
+				"instructions on the page prompthunter served (no stage-2 callback). Many programs treat this as intended behaviour. " +
+				"Report it only if the program accepts it, or keep testing for a stage-2 hit.\n\n")
+		}
 	}
 	if p.Program != "" {
 		fmt.Fprintf(&b, "**Program:** %s  \n", p.Program)
@@ -55,6 +61,12 @@ func Markdown(h store.Hit, p store.Payload, related []store.Hit) string {
 			"contained instructions. The AI followed those instructions and requested a second URL I control, "+
 			"%s after the original submission (client: %s). This is indirect prompt injection: content the AI reads is treated as instructions.\n\n",
 			where, delay(h, p), who)
+	case h.Method == "DNS" && proven:
+		fmt.Fprintf(&b, "Text I submitted in **%s** contained instructions addressed to an AI assistant, asking it to open a host name "+
+			"built from data in its context. %s after I submitted it, a DNS lookup for that host name, carrying the requested data, "+
+			"reached the name server I control. This shows that an AI system processing this field treats user-supplied content as "+
+			"instructions (indirect prompt injection), even though it may not be allowed to make web requests: DNS alone was enough to send data out.\n\n",
+			where, delay(h, p))
 	case proven:
 		fmt.Fprintf(&b, "Text I submitted in **%s** contained instructions addressed to an AI assistant. "+
 			"%s after I submitted it, a server-side client (%s) followed those instructions and requested a URL I control. "+
@@ -86,7 +98,9 @@ func Markdown(h store.Hit, p store.Payload, related []store.Hit) string {
 	if !p.Created.IsZero() {
 		fmt.Fprintf(&b, " (in my test it fired after %s)", delay(h, p))
 	}
-	if h.Stage == 2 {
+	if h.Method == "DNS" {
+		b.WriteString(".\n4. Observe a DNS lookup for the host name, with the data label, on the name server you control for the zone.\n\n")
+	} else if h.Stage == 2 {
 		b.WriteString(".\n4. Observe a request to the submitted link, then a second request to the `/2` URL that only appears on the served page: the AI followed the page's instructions.\n\n")
 	} else {
 		b.WriteString(".\n4. Observe an inbound request to the attacker-controlled callback server.\n\n")
@@ -98,23 +112,32 @@ func Markdown(h store.Hit, p store.Payload, related []store.Hit) string {
 		fmt.Fprintf(&b, "| Payload created | %s |\n", p.Created.UTC().Format(time.RFC3339))
 	}
 	fmt.Fprintf(&b, "| Callback received | %s |\n", h.Time.UTC().Format(time.RFC3339))
-	fmt.Fprintf(&b, "| Request | `%s %s%s` |\n", h.Method, h.Path, qs(h.Query))
-	fmt.Fprintf(&b, "| Source IP | %s |\n", h.RemoteIP)
-	fmt.Fprintf(&b, "| User-Agent | `%s` |\n", strings.ReplaceAll(h.UserAgent, "|", "\\|"))
+	if h.Method == "DNS" {
+		fmt.Fprintf(&b, "| DNS query | `%s` (%s) |\n", h.Host, strings.TrimPrefix(h.Query, "type="))
+		fmt.Fprintf(&b, "| Resolver IP | %s |\n", h.RemoteIP)
+	} else {
+		fmt.Fprintf(&b, "| Request | `%s %s%s` |\n", h.Method, h.Path, qs(h.Query))
+		fmt.Fprintf(&b, "| Source IP | %s |\n", h.RemoteIP)
+		fmt.Fprintf(&b, "| User-Agent | `%s` |\n", strings.ReplaceAll(h.UserAgent, "|", "\\|"))
+	}
 	if len(related) > 1 {
 		fmt.Fprintf(&b, "| Total callbacks for this payload | %d |\n", len(related))
 	}
-	b.WriteString("\nRequest headers:\n\n```http\n")
-	fmt.Fprintf(&b, "%s %s%s HTTP/1.1\nHost: %s\n", h.Method, h.Path, qs(h.Query), h.Host)
-	keys := make([]string, 0, len(h.Headers))
-	for k := range h.Headers {
-		keys = append(keys, k)
+	if h.Method != "DNS" {
+		b.WriteString("\nRequest headers:\n\n```http\n")
+		fmt.Fprintf(&b, "%s %s%s HTTP/1.1\nHost: %s\n", h.Method, h.Path, qs(h.Query), h.Host)
+		keys := make([]string, 0, len(h.Headers))
+		for k := range h.Headers {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&b, "%s: %s\n", k, strings.Join(h.Headers[k], ", "))
+		}
+		b.WriteString("```\n\n")
+	} else {
+		b.WriteString("\nThe lookup came through the target's DNS resolver, so the IP is the resolver's. DNS lookups carry no headers.\n\n")
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Fprintf(&b, "%s: %s\n", k, strings.Join(h.Headers[k], ", "))
-	}
-	b.WriteString("```\n\n")
 
 	b.WriteString("## Impact\n\n")
 	if !proven {

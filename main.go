@@ -50,7 +50,8 @@ Payloads:
   new      --where "support ticket subject" [flags]     create a payload and print its variants
   payloads                                              list payloads and hit counts
   show     <payload-id>                                 print a payload's variants again
-  variant  <payload-id> <a|m|h|u|s|l>                   print one variant raw, for piping (| clip, | pbcopy)
+  variant  <payload-id> <code>                          print one variant raw, for piping (| clip, | pbcopy)
+  file     <payload-id> <eml|ics|pdf|png|svg> [-o f]    write the payload into a file: email, invite, PDF, image metadata
 
 Hits:
   hits     [--payload ID] [--unmatched]                 list hits, newest first
@@ -59,7 +60,7 @@ Hits:
   report   <hit-id> [-o file.md]                        draft a bug report from a hit
 
 Lab (safe, local):
-  lab      --model M [--api URL] [--hardened]          test payloads against a simulated AI helpdesk (any model)
+  lab      --model M [--scenario S] [--hardened]        test payloads against a simulated AI app (any model)
 
   version
 
@@ -87,6 +88,8 @@ func main() {
 		err = cmdShow(os.Args[2:])
 	case "variant":
 		err = cmdVariant(os.Args[2:])
+	case "file":
+		err = cmdFile(os.Args[2:])
 	case "hits":
 		err = cmdHits(os.Args[2:])
 	case "hit":
@@ -121,6 +124,10 @@ func cmdServe(args []string) error {
 	acmeDomain := fs.String("acme-domain", "", "get a Let's Encrypt certificate for this domain and serve HTTPS on :443 (needs :80 and :443 open)")
 	notify := fs.String("notify", "", "webhook URL for hit alerts (Discord, Slack or any JSON receiver)")
 	trustProxy := fs.Bool("trust-proxy", false, "take the client IP from X-Forwarded-For (only behind your own reverse proxy)")
+	dnsZone := fs.String("dns-zone", "", "also record DNS lookups for this zone, e.g. dns.cb.example.com (delegate it to this server with an NS record)")
+	dnsListen := fs.String("dns-listen", ":53", "DNS listener address (UDP), used with --dns-zone")
+	dnsIP := fs.String("dns-ip", "", "IP that DNS answers point to, so agents that can fetch reach this server too (default: the --base-url host's IP)")
+	dnsNS := fs.String("dns-ns", "", "this server's name server host name for NS/SOA answers (default: the --base-url host)")
 	fs.Parse(args)
 
 	if *baseURL == "" {
@@ -141,6 +148,22 @@ func cmdServe(args []string) error {
 		}
 	}
 
+	var answerIP net.IP
+	if *dnsZone != "" {
+		if *dnsIP != "" {
+			if answerIP = net.ParseIP(*dnsIP); answerIP == nil {
+				return fmt.Errorf("--dns-ip %q is not an IP address", *dnsIP)
+			}
+		} else if ips, err := net.LookupIP(u.Hostname()); err == nil && len(ips) > 0 {
+			answerIP = ips[0]
+		} else {
+			log.Printf("dns: could not resolve %s for --dns-ip; lookups are still recorded but answered with no address", u.Hostname())
+		}
+		if *dnsNS == "" {
+			*dnsNS = u.Hostname()
+		}
+	}
+
 	st, err := store.Open(*dataDir)
 	if err != nil {
 		return fmt.Errorf("open data dir: %w", err)
@@ -148,10 +171,11 @@ func cmdServe(args []string) error {
 	srv := server.New(server.Config{
 		BaseURL: strings.TrimRight(*baseURL, "/"), TrustProxy: *trustProxy,
 		AdminToken: *adminToken, NotifyURL: *notify,
+		DNSZone: *dnsZone, DNSIP: answerIP, DNSNS: *dnsNS,
 	}, st)
 
 	admin := &http.Server{Addr: *adminListen, Handler: srv.Admin(), ReadHeaderTimeout: 10 * time.Second}
-	errc := make(chan error, 3)
+	errc := make(chan error, 4)
 	go func() { errc <- admin.ListenAndServe() }()
 
 	var public []*http.Server
@@ -175,6 +199,15 @@ func cmdServe(args []string) error {
 		go func() { errc <- pub.ListenAndServe() }()
 		log.Printf("callbacks: listening on %s, advertised as %s", *listen, *baseURL)
 	}
+	var dnsConn net.PacketConn
+	if *dnsZone != "" {
+		dnsConn, err = net.ListenPacket("udp", *dnsListen)
+		if err != nil {
+			return fmt.Errorf("dns listener: %w", err)
+		}
+		go func() { errc <- srv.ServeDNS(dnsConn) }()
+		log.Printf("dns: answering for *.%s on udp %s (answers point to %v)", strings.Trim(*dnsZone, "."), *dnsListen, answerIP)
+	}
 	log.Printf("admin API: http://%s (use the CLI: prompthunter watch)", *adminListen)
 	log.Printf("data: %s", *dataDir)
 
@@ -188,6 +221,9 @@ func cmdServe(args []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		admin.Shutdown(ctx)
+		if dnsConn != nil {
+			dnsConn.Close()
+		}
 		for _, p := range public {
 			p.Shutdown(ctx)
 		}

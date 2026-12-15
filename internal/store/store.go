@@ -23,6 +23,7 @@ type Payload struct {
 	Where    string            `json:"where"`
 	Note     string            `json:"note,omitempty"`
 	Ask      string            `json:"ask"`
+	Template string            `json:"template,omitempty"` // stage-2 template; empty = support
 	Variants []payload.Variant `json:"variants"`
 }
 

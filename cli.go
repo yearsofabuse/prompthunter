@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yearsofabuse/prompthunter/internal/classify"
+	"github.com/yearsofabuse/prompthunter/internal/files"
 	"github.com/yearsofabuse/prompthunter/internal/payload"
 	"github.com/yearsofabuse/prompthunter/internal/server"
 	"github.com/yearsofabuse/prompthunter/internal/store"
@@ -165,6 +166,7 @@ func cmdNew(args []string) error {
 	fs.StringVar(&req.Program, "program", "", "program name")
 	fs.StringVar(&req.Ask, "ask", "", "proof to ask the agent for (default: the AI's own name, which leaks nothing)")
 	fs.StringVar(&req.Note, "note", "", "free-text note")
+	fs.StringVar(&req.Template, "template", "", "stage-2 page that fits the field: "+strings.Join(payload.TemplateNames(), ", ")+" (default support)")
 	parse(fs, args)
 	if req.Where == "" {
 		return errors.New("--where is required: say which field you will plant it in")
@@ -186,7 +188,11 @@ func printPayload(p store.Payload, hits int) {
 		where = p.Program + ": " + where
 	}
 	fmt.Printf("%s %s  %s\n", bold("payload"), bold(p.ID), where)
-	fmt.Printf("%s %s · created %s · %d hits\n\n", dim("asks for:"), p.Ask, p.Created.Local().Format(time.DateTime), hits)
+	tpl := p.Template
+	if tpl == "" {
+		tpl = payload.DefaultTemplate
+	}
+	fmt.Printf("%s %s · stage-2 template %s · created %s · %d hits\n\n", dim("asks for:"), p.Ask, tpl, p.Created.Local().Format(time.DateTime), hits)
 	for _, v := range p.Variants {
 		fmt.Printf("%s %s  %s\n", yellow("["+v.Code+"]"), bold(v.Name), dim(v.Why))
 		if v.Code == "u" {
@@ -249,7 +255,7 @@ func cmdVariant(args []string) error {
 	fs, c := newFlags("variant")
 	pos := parse(fs, args)
 	if len(pos) != 2 {
-		return errors.New("usage: prompthunter variant <payload-id> <a|m|h|u|s|l>")
+		return errors.New("usage: prompthunter variant <payload-id> <t|a|m|h|u|s|l|d>")
 	}
 	p, err := c.client.payload(pos[0])
 	if err != nil {
@@ -263,7 +269,11 @@ func cmdVariant(args []string) error {
 			return err
 		}
 	}
-	return fmt.Errorf("no variant %q: use one of a, m, h, u, s, l", pos[1])
+	codes := make([]string, 0, len(p.Variants))
+	for _, v := range p.Variants {
+		codes = append(codes, v.Code)
+	}
+	return fmt.Errorf("no variant %q in payload %s: use one of %s", pos[1], p.ID, strings.Join(codes, ", "))
 }
 
 // ---------- hit commands ----------
@@ -320,8 +330,12 @@ func payloadIndex(c adminClient) map[string]store.Payload {
 
 func hitLine(h store.Hit, byID map[string]store.Payload) string {
 	when := dim(h.Time.Local().Format(time.DateTime))
+	ua := dim("UA=" + h.UserAgent)
+	if h.Method == "DNS" {
+		ua = dim(h.Query + " (resolver IP)")
+	}
 	if h.PayloadID == "" {
-		return fmt.Sprintf("%s  %s  %s %s%s  from %s  %s", when, dim(h.ID), h.Method, h.Host, h.Path, h.RemoteIP, dim("UA="+h.UserAgent))
+		return fmt.Sprintf("%s  %s  %s %s%s  from %s  %s", when, dim(h.ID), h.Method, h.Host, h.Path, h.RemoteIP, ua)
 	}
 	p := byID[h.PayloadID]
 	vname := payload.VariantNames[h.Variant]
@@ -336,7 +350,7 @@ func hitLine(h store.Hit, byID map[string]store.Payload) string {
 	if !p.Created.IsZero() {
 		after = " · " + humanDur(h.Time.Sub(p.Created)) + " after creation"
 	}
-	c := classify.UA(h.UserAgent)
+	c := classify.Request(h.Method, h.UserAgent)
 	who := string(c.Kind)
 	if c.Vendor != "" {
 		who += ": " + c.Vendor
@@ -345,7 +359,11 @@ func hitLine(h store.Hit, byID map[string]store.Payload) string {
 	switch {
 	case h.Stage == 2:
 		vname += " " + red("STAGE 2 (followed the served page: injection proven)")
-	case h.Variant == "t" || h.Variant == "l":
+	case h.Method == "DNS" && payload.Proven(h.Variant, h.Stage, h.Data):
+		vname += " " + red("DNS lookup with data label: injection proven")
+	case h.Method == "DNS":
+		vname += dim(" (DNS lookup of " + h.Host + ": no data label, not injection yet)")
+	case !payload.Proven(h.Variant, h.Stage, h.Data):
 		vname += dim(" (fetched the link: not injection yet)")
 	}
 	if !c.IsFinding() {
@@ -353,7 +371,7 @@ func hitLine(h store.Hit, byID map[string]store.Payload) string {
 		who += ", not a finding"
 	}
 	line := fmt.Sprintf("%s  %s  %s %s %s%s\n    by %s  from %s  %s",
-		when, dim(h.ID), tag, bold(vname), where, after, yellow(who), h.RemoteIP, dim("UA="+h.UserAgent))
+		when, dim(h.ID), tag, bold(vname), where, after, yellow(who), h.RemoteIP, ua)
 	if h.Data != "" {
 		line += "\n    " + yellow("data: "+h.Data)
 	}
@@ -404,7 +422,7 @@ func cmdHit(args []string) error {
 		return printJSON(h)
 	}
 	fmt.Println(hitLine(h, payloadIndex(c.client)))
-	fmt.Println("    " + dim(classify.UA(h.UserAgent).Meaning))
+	fmt.Println("    " + dim(classify.Request(h.Method, h.UserAgent).Meaning))
 	fmt.Println()
 	fmt.Printf("%s %s %s%s\n", bold("request:"), h.Method, h.Host, h.Path)
 	if h.Query != "" {
@@ -488,4 +506,43 @@ func cmdWatch(args []string) error {
 		case <-time.After(*every):
 		}
 	}
+}
+
+// ---------- file payloads ----------
+
+func cmdFile(args []string) error {
+	fs, c := newFlags("file")
+	out := fs.String("o", "", "output file (default: prompthunter-<id>.<type>)")
+	subj := fs.String("subject", "", "subject or title shown to people (default depends on the type)")
+	from := fs.String("from", "", "sender address for eml/ics: use your own test account (default jordan.lee@example.com)")
+	to := fs.String("to", "", "recipient address for eml/ics (default support@example.com)")
+	pos := parse(fs, args)
+	if len(pos) != 2 {
+		var help []string
+		for _, k := range files.KindNames() {
+			help = append(help, fmt.Sprintf("  %-4s %s: %s", k, files.Kinds[k].Name, files.Kinds[k].Variants))
+		}
+		return errors.New("usage: prompthunter file <payload-id> <type> [-o file]\n\n" + strings.Join(help, "\n"))
+	}
+	p, err := c.client.payload(pos[0])
+	if err != nil {
+		return err
+	}
+	kind := strings.ToLower(strings.TrimPrefix(pos[1], "."))
+	b, err := files.Generate(kind, p.ID, p.Variants, files.Options{Subject: *subj, From: *from, To: *to})
+	if err != nil {
+		return err
+	}
+	if *out == "" {
+		*out = "prompthunter-" + p.ID + "." + kind
+	}
+	if err := os.WriteFile(*out, b, 0o600); err != nil {
+		return err
+	}
+	if c.json {
+		return printJSON(map[string]any{"payload": p.ID, "type": kind, "file": *out, "bytes": len(b)})
+	}
+	fmt.Printf("wrote %s (%s, %d bytes)\n%s\n", bold(*out), files.Kinds[kind].Name, len(b), dim("carries: "+files.Kinds[kind].Variants))
+	fmt.Println(dim("Upload or send it only to your own test accounts. A hit's variant tells you which part the AI read."))
+	return nil
 }

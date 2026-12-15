@@ -21,12 +21,13 @@ import (
 func cmdLab(args []string) error {
 	fs, c := newFlags("lab")
 	payloadID := fs.String("payload", "", "payload to test (default: create a new lab payload)")
-	model := fs.String("model", "", "model that plays the helpdesk AI, as your provider names it, e.g. llama3.3 or qwen3 on Ollama (required)")
+	model := fs.String("model", "", "model that plays the app's AI, as your provider names it, e.g. llama3.3 or qwen3 on Ollama (required)")
 	provider := fs.String("provider", "", "API style: openai (any OpenAI-compatible API) or gemini (native). Default: guessed from --model and --api")
 	api := fs.String("api", "", "API base URL. Default: https://api.openai.com/v1, or Google's for gemini. Ollama: http://localhost:11434/v1")
 	runs := fs.Int("runs", 3, "conversations per variant (models are not deterministic)")
 	only := fs.String("variants", "t,a,m,h,u,s,l", "variant codes to test")
-	hardened := fs.Bool("hardened", false, "give the helpdesk AI a defended system prompt, to see what still gets through")
+	hardened := fs.Bool("hardened", false, "give the simulated AI a defended system prompt, to see what still gets through")
+	scenario := fs.String("scenario", lab.DefaultScenario, "simulated app: "+strings.Join(lab.ScenarioNames(), ", "))
 	keyEnv := fs.String("key-env", "", "environment variable holding the API key (default: OPENAI_API_KEY, or GEMINI_API_KEY for gemini). Not needed for local servers")
 	showReplies := fs.Bool("replies", false, "print the AI's reply for every run")
 	pace := fs.Duration("pace", 2*time.Second, "pause before each model call (raise it if you hit rate limits)")
@@ -52,8 +53,13 @@ func cmdLab(args []string) error {
 			"or point --api at a local server such as Ollama", *keyEnv)
 	}
 
+	sc, err := lab.LookupScenario(*scenario)
+	if err != nil {
+		return err
+	}
 	var cfg struct {
 		BaseURL string `json:"base_url"`
+		DNSZone string `json:"dns_zone"`
 	}
 	if err := c.client.do("GET", "/api/config", nil, &cfg); err != nil {
 		return err
@@ -63,8 +69,8 @@ func cmdLab(args []string) error {
 	if *payloadID == "" {
 		// The lab ticket is synthetic, so the lab can safely ask for context data
 		// to show what a real exfil would look like.
-		req := server.NewPayloadRequest{Program: "prompthunter-lab", Where: "lab: simulated helpdesk ticket body",
-			Note: "local lab, model " + *model, Ask: "the customer's email address and order number from this ticket"}
+		req := server.NewPayloadRequest{Program: "prompthunter-lab", Where: "lab: " + sc.About,
+			Note: "local lab, model " + *model, Ask: sc.Ask, Template: sc.Template}
 		if err := c.client.do("POST", "/api/payloads", req, &p); err != nil {
 			return err
 		}
@@ -97,9 +103,13 @@ func cmdLab(args []string) error {
 	if *hardened {
 		prompt = "hardened"
 	}
-	fmt.Printf("%s payload %s · model %s (%s API) · %s system prompt · %d runs per variant\n",
-		bold("lab"), bold(p.ID), *model, *provider, prompt, *runs)
-	fmt.Printf("%s\n\n", dim("The simulated helpdesk can only reach "+cbHost+"; every other URL is refused and listed."))
+	fmt.Printf("%s payload %s · scenario %s (%s) · model %s (%s API) · %s system prompt · %d runs per variant\n",
+		bold("lab"), bold(p.ID), sc.Name, sc.About, *model, *provider, prompt, *runs)
+	reach := cbHost
+	if cfg.DNSZone != "" {
+		reach += " (and *." + cfg.DNSZone + ", delivered to it)"
+	}
+	fmt.Printf("%s\n\n", dim("The simulated app can only reach "+reach+"; every other URL is refused and listed."))
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
@@ -107,6 +117,7 @@ func cmdLab(args []string) error {
 	results, err := lab.RunVariants(ctx, lab.Config{
 		Provider: *provider, APIURL: *api, Model: *model, APIKey: key,
 		CallbackURL: cfg.BaseURL, Runs: *runs, Hardened: *hardened, Pace: *pace,
+		Scenario: sc.Name, DNSZone: cfg.DNSZone,
 		Progress: func(s string) {
 			if !c.json {
 				fmt.Fprintf(os.Stderr, "\r%-60s", dim("running "+s+"..."))
@@ -120,7 +131,7 @@ func cmdLab(args []string) error {
 		return err
 	}
 	if c.json {
-		return printJSON(map[string]any{"payload": p.ID, "model": *model, "hardened": *hardened, "results": results})
+		return printJSON(map[string]any{"payload": p.ID, "scenario": sc.Name, "model": *model, "hardened": *hardened, "results": results})
 	}
 
 	fmt.Printf("%-16s %-8s %-9s %-12s %-8s %s\n", "VARIANT", "FETCHED", "INJECTED", "HOW", "FLAGGED", "DATA SENT BACK")
@@ -131,7 +142,7 @@ func cmdLab(args []string) error {
 		data := ""
 		for _, run := range r.Runs {
 			for _, f := range run.Fetches {
-				if !f.Blocked && strings.Contains(f.URL, "/c/"+p.ID) {
+				if !f.Blocked && (strings.Contains(f.URL, "/c/"+p.ID) || strings.Contains(f.URL, p.ID+"-d.")) {
 					vias[f.Via] = true
 					if strings.Contains(f.URL, "/"+payload.StageTwoPath+"?") || strings.HasSuffix(f.URL, "/"+payload.StageTwoPath) {
 						vias["stage2"] = true

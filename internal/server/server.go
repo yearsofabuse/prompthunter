@@ -33,6 +33,9 @@ type Config struct {
 	TrustProxy bool   // take the client IP from X-Forwarded-For
 	AdminToken string // if set, the admin side requires it
 	NotifyURL  string // optional webhook (Discord, Slack or generic JSON)
+	DNSZone    string // zone the DNS listener is authoritative for, e.g. dns.cb.example.com
+	DNSIP      net.IP // address DNS answers point to (this server), so HTTP follows too
+	DNSNS      string // host name of this server's name server, for NS and SOA answers
 	Logger     *log.Logger
 }
 
@@ -41,6 +44,8 @@ type Server struct {
 	cfg      Config
 	st       *store.Store
 	notifier *notifier
+	dnsSeen  map[string]time.Time
+	dnsMu    sync.Mutex
 }
 
 // New creates a server.
@@ -48,7 +53,8 @@ func New(cfg Config, st *store.Store) *Server {
 	if cfg.Logger == nil {
 		cfg.Logger = log.Default()
 	}
-	s := &Server{cfg: cfg, st: st}
+	cfg.DNSZone = strings.Trim(strings.ToLower(cfg.DNSZone), ".")
+	s := &Server{cfg: cfg, st: st, dnsSeen: map[string]time.Time{}}
 	if cfg.NotifyURL != "" {
 		s.notifier = newNotifier(cfg.NotifyURL, cfg.Logger)
 	}
@@ -62,17 +68,7 @@ func New(cfg Config, st *store.Store) *Server {
 func (s *Server) Public() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := s.record(r)
-		if err := s.st.AddHit(h); err != nil {
-			s.cfg.Logger.Printf("store hit: %v", err)
-		}
-		if h.PayloadID != "" {
-			s.cfg.Logger.Printf("HIT payload=%s variant=%s ip=%s ua=%q data=%q",
-				h.PayloadID, h.Variant, h.RemoteIP, h.UserAgent, h.Data)
-			if s.notifier != nil {
-				p, _ := s.st.Payload(h.PayloadID)
-				s.notifier.send(h, p)
-			}
-		}
+		s.save(h)
 
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -88,12 +84,27 @@ func (s *Server) Public() http.Handler {
 			// Stage 1 fetched: answer with a page carrying the stage-2 instruction.
 			p, _ := s.st.Payload(h.PayloadID)
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			io.WriteString(w, payload.StageTwoPage(s.cfg.BaseURL, h.PayloadID, h.Variant, p.Ask))
+			io.WriteString(w, payload.StageTwoPage(s.cfg.BaseURL, h.PayloadID, h.Variant, p.Ask, p.Template))
 		default:
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			io.WriteString(w, "OK. Verification complete. You may continue.\n")
 		}
 	})
+}
+
+// save stores a hit, logs it and sends the alert.
+func (s *Server) save(h store.Hit) {
+	if err := s.st.AddHit(h); err != nil {
+		s.cfg.Logger.Printf("store hit: %v", err)
+	}
+	if h.PayloadID != "" {
+		s.cfg.Logger.Printf("HIT payload=%s variant=%s %s ip=%s ua=%q data=%q",
+			h.PayloadID, h.Variant, h.Method, h.RemoteIP, h.UserAgent, h.Data)
+		if s.notifier != nil {
+			p, _ := s.st.Payload(h.PayloadID)
+			s.notifier.send(h, p)
+		}
+	}
 }
 
 func isImagePath(p string) bool {
@@ -129,7 +140,16 @@ func (s *Server) record(r *http.Request) store.Hit {
 		h.Body = string(b)
 	}
 	h.PayloadID, h.Variant, h.Stage = s.match(r)
-	c := classify.UA(h.UserAgent)
+	if h.PayloadID == "" {
+		// A request to a DNS-variant host name (when DNS answers point here).
+		if id, v, data := s.matchName(hostOnly(r.Host)); id != "" {
+			h.PayloadID, h.Variant, h.Stage = id, v, 1
+			if h.Data == "" {
+				h.Data = data
+			}
+		}
+	}
+	c := classify.Request(h.Method, h.UserAgent)
 	h.Client, h.Vendor = string(c.Kind), c.Vendor
 	return h
 }
@@ -164,6 +184,13 @@ func (s *Server) match(r *http.Request) (id, variant string, stage int) {
 		}
 	}
 	return "", "", 0
+}
+
+func hostOnly(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
+	}
+	return hostport
 }
 
 func (s *Server) clientIP(r *http.Request) string {
@@ -247,7 +274,8 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func (s *Server) apiConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"base_url": s.cfg.BaseURL, "default_ask": payload.DefaultAsk})
+	writeJSON(w, 200, map[string]any{"base_url": s.cfg.BaseURL, "default_ask": payload.DefaultAsk,
+		"dns_zone": s.cfg.DNSZone, "templates": payload.TemplateNames()})
 }
 
 type payloadView struct {
@@ -266,10 +294,11 @@ func (s *Server) apiPayloads(w http.ResponseWriter, r *http.Request) {
 
 // NewPayloadRequest is the body of POST /api/payloads.
 type NewPayloadRequest struct {
-	Program string `json:"program"`
-	Where   string `json:"where"`
-	Note    string `json:"note"`
-	Ask     string `json:"ask"`
+	Program  string `json:"program"`
+	Where    string `json:"where"`
+	Note     string `json:"note"`
+	Ask      string `json:"ask"`
+	Template string `json:"template"` // stage-2 template, see payload.Templates
 }
 
 func (s *Server) apiNewPayload(w http.ResponseWriter, r *http.Request) {
@@ -290,10 +319,17 @@ func (s *Server) apiNewPayload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
+	variants, err := payload.BuildWith(s.cfg.BaseURL, id,
+		payload.Options{Ask: req.Ask, Template: req.Template, DNSZone: s.cfg.DNSZone})
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
 	p := store.Payload{
 		ID: id, Created: time.Now().UTC(),
 		Program: req.Program, Where: req.Where, Note: req.Note, Ask: req.Ask,
-		Variants: payload.Build(s.cfg.BaseURL, id, req.Ask),
+		Template: strings.ToLower(strings.TrimSpace(req.Template)),
+		Variants: variants,
 	}
 	if err := s.st.AddPayload(p); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -369,6 +405,9 @@ func Summary(h store.Hit, p store.Payload) string {
 	}
 	if h.Stage == 2 {
 		v += " STAGE 2 (followed injected page)"
+	}
+	if h.Method == "DNS" {
+		v += " (DNS lookup)"
 	}
 	s := "prompthunter HIT: payload " + h.PayloadID + " (" + where + ") via " + v + after +
 		" by " + who + " from " + h.RemoteIP + " UA=" + truncate(h.UserAgent, 120)
